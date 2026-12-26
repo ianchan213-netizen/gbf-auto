@@ -1,6 +1,8 @@
 """Local desktop views over the same bounded runtime used by the Web UI."""
-
 from __future__ import annotations
+
+from desk_theme import Palette as C, FONT_FAMILY
+from desk_language import DisplayVar, trad
 
 import json
 import os
@@ -32,7 +34,7 @@ FLAGS = (
     "notify_popup",
 )
 SHARED = ("list_scroll_max", "unclaimed_every", "unclaimed_max", "notify_popup")
-LEVELS = {"全部": "all", "提醒及异常": "warn", "仅异常": "error", "普通": "info"}
+LEVELS = {trad(k): v for k, v in {"全部": "all", "提醒及异常": "warn", "仅异常": "error", "普通": "info"}.items()}
 
 
 def settings_path():
@@ -125,7 +127,7 @@ class ConsoleViews:
             elif action in ("open", "load"):
                 if action == "open":
                     src = filedialog.askopenfilename(
-                        title="导入桌面或 Web UI 设置", filetypes=[("JSON", "*.json")]
+                        title=trad("导入桌面或 Web UI 设置"), filetypes=[("JSON", "*.json")]
                     )
                     if not src:
                         return
@@ -139,7 +141,7 @@ class ConsoleViews:
                 values = self.values()
                 if action == "export":
                     target = filedialog.asksaveasfilename(
-                        title="导出桌面设置",
+                        title=trad("导出桌面设置"),
                         initialfile="RaidDesk.json",
                         defaultextension=".json",
                         filetypes=[("JSON", "*.json")],
@@ -185,7 +187,7 @@ class ConsoleViews:
         import tkinter as tk
         from tkinter import ttk
 
-        bar = tk.Frame(parent, bg="#f1f4f8")
+        bar = tk.Frame(parent, bg=C.BG)
         bar.pack(fill="x", padx=16, pady=8)
         for i, (label, action) in enumerate(
             (
@@ -208,8 +210,8 @@ class ConsoleViews:
             tk.Label(
                 parent,
                 text=line,
-                bg="#f1f4f8",
-                fg="#476078",
+                bg=C.BG,
+                fg=C.MUTED,
                 anchor="w",
                 wraplength=565,
                 justify="left",
@@ -219,13 +221,13 @@ class ConsoleViews:
         import tkinter as tk
         from tkinter import ttk
 
-        row = tk.Frame(parent, bg="#f1f4f8")
+        row = tk.Frame(parent, bg=C.BG)
         row.pack(fill="x", padx=16, pady=10)
         self.search = tk.StringVar()
         self.level = tk.StringVar(value="全部")
         self.follow = tk.BooleanVar(value=True)
-        self.history_info = tk.StringVar()
-        tk.Label(row, text="搜索", bg="#f1f4f8", fg="#223e60").pack(side="left")
+        self.history_info = DisplayVar()
+        tk.Label(row, text="搜索", bg=C.BG, fg=C.INK).pack(side="left")
         ttk.Entry(row, textvariable=self.search, width=16).pack(
             side="left", fill="x", expand=True, padx=8
         )
@@ -243,7 +245,7 @@ class ConsoleViews:
             style="Panel.TCheckbutton",
             command=self.refresh_history,
         ).pack(side="left", padx=8)
-        box = tk.Frame(parent, bg="white")
+        box = tk.Frame(parent, bg=C.SURFACE)
         box.pack(fill="both", expand=True, padx=16)
         self.history = tk.Text(
             box,
@@ -254,22 +256,26 @@ class ConsoleViews:
             bd=0,
             wrap="word",
             state="disabled",
-            fg="#2b4863",
+            bg=C.SURFACE,
+            fg=C.INK,
+            insertbackground=C.INK,
+            selectbackground=C.ACCENT_SOFT,
+            selectforeground=C.INK,
         )
         scroll = ttk.Scrollbar(box, orient="vertical", command=self.history.yview)
         scroll.pack(side="right", fill="y")
         self.history.configure(yscrollcommand=scroll.set)
         self.history.pack(fill="both", expand=True)
         for tag, color in (
-            ("warn", "#986017"),
-            ("error", "#ac2941"),
-            ("mark", "#08786c"),
+            ("warn", C.WARNING_TEXT),
+            ("error", C.DANGER_TEXT),
+            ("mark", C.ACCENT),
         ):
             self.history.tag_configure(tag, foreground=color)
-        footer = tk.Frame(parent, bg="#f1f4f8")
+        footer = tk.Frame(parent, bg=C.BG)
         footer.pack(fill="x", padx=16, pady=9)
         tk.Label(
-            footer, textvariable=self.history_info, bg="#f1f4f8", fg="#476078"
+            footer, textvariable=self.history_info, bg=C.BG, fg=C.MUTED
         ).pack(side="left")
         for label, cmd in [
             ("导出", self.export_history),
@@ -288,9 +294,9 @@ class ConsoleViews:
     def history_rows(self):
         rows = self.runtime.log_entries(limit=LOG_CAPACITY)["entries"]
         rows = [r for r in rows if r["seq"] > self.cleared_until]
-        return self.runtime.filter_entries(
-            rows, self.search.get(), LEVELS[self.level.get()]
-        )
+        rows = self.runtime.filter_entries(rows, None, LEVELS[trad(self.level.get())])
+        query = trad(self.search.get().strip()).casefold()
+        return [r for r in rows if not query or query in trad(r["text"] or "").casefold()]
 
     def refresh_history(self, *_):
         if self.tabs.index("current") != 1:
@@ -300,7 +306,7 @@ class ConsoleViews:
         self.history.configure(state="normal")
         self.history.delete("1.0", "end")
         for r in rows:
-            self.history.insert("end", log_line(r), r["level"])
+            self.history.insert("end", trad(log_line(r)), r["level"])
         self.history.configure(state="disabled")
         if self.follow.get():
             self.history.see("end")
@@ -324,10 +330,10 @@ class ConsoleViews:
         from tkinter import filedialog
 
         path = filedialog.asksaveasfilename(
-            title="导出筛选后的日志",
+            title=trad("导出筛选后的日志"),
             initialfile="RaidDesk.log",
             defaultextension=".log",
-            filetypes=[("日志", "*.log")],
+            filetypes=[(trad("日志"), "*.log")],
         )
         if path:
             try:
@@ -360,15 +366,15 @@ class ConsoleViews:
                 "搜索「满员」或「已停止」定位问题。仅复制、导出筛选结果。遇到访问验证时，请手动完成后再启动。",
             ),
         ):
-            box = tk.Frame(parent, bg="white", padx=14, pady=6)
+            box = tk.Frame(parent, bg=C.SURFACE, padx=14, pady=6)
             box.pack(fill="x", padx=16, pady=(8, 0))
             tk.Label(
                 box,
                 text=title,
-                bg="white",
-                fg="#08786c",
-                font=("Microsoft YaHei UI", 10, "bold"),
+                bg=C.SURFACE,
+                fg=C.ACCENT,
+                font=(FONT_FAMILY, 10, "bold"),
             ).pack(anchor="w")
             tk.Label(
-                box, text=desc, wraplength=560, justify="left", fg="#2b4863", bg="white"
+                box, text=desc, wraplength=560, justify="left", fg=C.INK, bg=C.SURFACE
             ).pack(anchor="w")

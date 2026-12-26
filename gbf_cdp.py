@@ -40,6 +40,7 @@ import cdp
 import gbf_config
 import gbf_runtime
 from cdp_engine import policy
+from cdp_engine.idle import IdleWatch
 from cdp_engine.targets import INTERACTABLE_JS
 from cdp_engine.verification import (CHALLENGE_MARK_SELS, FORM_JS, challenge_signals,
                                      prompt_present, verification_tones)
@@ -578,6 +579,10 @@ PROBE_JS = """
   return {
     turn: digits || null,
     ready: vis(document.querySelector(__AUTO_SEL__)),
+    full_active: !!document.querySelector(__AUTO_SEL__) &&
+      document.querySelector(__AUTO_SEL__)?.matches(
+        '[aria-pressed="true"],.active,.on,.is-active,.btn-auto-on'),
+    attack: vis(document.querySelector('.btn-attack-start')),
     dialog: vis(document.querySelector(__OK_SEL__)),
     result: String(document.URL).indexOf('result_multi') >= 0,
     url: String(document.URL),
@@ -623,12 +628,38 @@ def _battle_state_raw():
     return st
 
 
+_IDLE_WATCH = IdleWatch()
+_IDLE_SAMPLE = 0.0
+_IDLE_ENABLED = False
+
+
 def battle_state():
-    """一次 CDP 呼叫拿到所有畫面狀態；讀不到回傳 {}。"""
+    """Read the battle probe and monitor sustained inactivity during live runs."""
+    global _IDLE_SAMPLE
     try:
-        return _battle_state_raw()
+        state = _battle_state_raw()
+        if (not _IDLE_ENABLED or not RT.running or RT.paused or RT.phase == "rest" or stop_requested()
+                or state.get("dialog") or state.get("cutin")
+                or not state.get("url", "").startswith("https://game.granbluefantasy.jp/")):
+            _IDLE_WATCH.reset()
+            _IDLE_SAMPLE = 0.0
+            return state
+        now = time.monotonic()
+        if now >= _IDLE_SAMPLE:
+            check_challenge(state)
+            state["text"] = read_text()
+            _IDLE_SAMPLE = now + 3
+            if _IDLE_WATCH.due(state):
+                reload("頁面靜止超過隨機 60–100 秒，自動刷新一次")
+                _IDLE_SAMPLE = 0.0
+                return {}
+        return state
+    except (CaptchaDetected, StopRequested, NeedsLogin):
+        raise
     except Exception as e:
-        log('讀畫面狀態失敗', repr(e))
+        _IDLE_WATCH.reset()
+        _IDLE_SAMPLE = 0.0
+        log("讀畫面狀態失敗", repr(e))
         return {}
 
 
@@ -647,7 +678,7 @@ def turn_number(state=None):
         return None
 
 
-def wait_battle_ready(timeout=45.0, honor_safe_stop=True):
+def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False):
     """等戰鬥畫面出現 FULL 按鈕（＝可以輸入指令），順便取得回合數。
 
     一次 probe 就同時拿到回合／ready／驗證跡象，不再每輪多打一次 innerText。
@@ -663,7 +694,11 @@ def wait_battle_ready(timeout=45.0, honor_safe_stop=True):
             return None
         st = battle_state()
         check_challenge(st)              # 驗證頁要立刻停，不能當成「還沒 ready」空轉
-        if st.get('ready') and turn_number(st) is not None:
+        if turn_number(st) is not None and (
+            st.get('ready') or (allow_attack and st.get('attack')
+            and not st.get('dialog') and not st.get('cutin')
+            and re.search(r'#raid(?:_multi)?/', st.get('url') or ''))
+        ):
             return st
         now = time.time()
         if now >= deadline:
@@ -685,7 +720,7 @@ def document_token():
         return None
 
 
-def reload_and_wait_battle(timeout=45.0):
+def reload_and_wait_battle(timeout=45.0, allow_attack=False):
     """reload 之後要等**新 document** 真的載入了，否則會點擊到舊 DOM（點不到 FULL）。
 
     做法：reload 前記下 `performance.timeOrigin`，reload 後見到它變了就是新 document。
@@ -694,7 +729,7 @@ def reload_and_wait_battle(timeout=45.0):
     reload('battle reset')
     if before is not None:
         wait_new_document(before, timeout)
-    return wait_battle_ready(timeout)
+    return wait_battle_ready(timeout, allow_attack=True) if allow_attack else wait_battle_ready(timeout)
 
 
 def wait_new_document(before, timeout):
@@ -875,6 +910,44 @@ def click_close(fallback=None):
     return False
 
 
+def attack_fallback():
+    """One attack only when the battle has no visible FULL control."""
+    st = _battle_state_raw()
+    check_challenge(st)
+    if (not st or st.get('ready') or not st.get('attack') or not turn_number(st)
+            or st.get('dialog') or st.get('result') or st.get('cutin')
+            or not re.search(r'#raid(?:_multi)?/', st.get('url') or '')):
+        return False
+    if not click_sel('.btn-attack-start', jit=0):
+        return False
+    log('找不到 FULL，已按攻擊，等待 5–10 秒後刷新')
+    sleep_i(rnd(5, 10))
+    fresh = _battle_state_raw()
+    check_challenge(fresh)
+    if fresh.get('result'):
+        return_to_list()
+        return True
+    if fresh.get('url') != st.get('url') or fresh.get('dialog'):
+        raise NeedsLogin('攻擊後頁面已變更，未刷新')
+    before = document_token()
+    if before is None:
+        raise NeedsLogin('無法確認戰鬥頁，未刷新')
+    reload('attack fallback')
+    if not wait_new_document(before, 45):
+        raise NeedsLogin('攻擊後刷新未完成，請手動檢查')
+    return_to_list()
+    return True
+
+
+def record_fallback():
+    global BATTLES_DONE
+    BATTLES_DONE += 1
+    RT.stats(battles_done=BATTLES_DONE, candidate=None)
+    if CFG['unclaimed_every'] and BATTLES_DONE % CFG['unclaimed_every'] == 0:
+        clear_unclaimed()
+    return bool(MAX_BATTLES and BATTLES_DONE >= MAX_BATTLES)
+
+
 def click_full():
     """戰鬥畫面的 FULL（自動攻擊）：有 DOM 按鈕就用，沒有才用座標。"""
     if click_sel(CFG['full_attack_sel'], jit=3):
@@ -925,7 +998,7 @@ def assist_preset_selector(preset=None):
 def assist_raid_name(preset=None):
     """目前救援設定要用的 Raid 名稱；設定 1 不看名稱，回空字串。"""
     n = normalize_assist_preset(ASSIST_PRESET if preset is None else preset)
-    if n == 1:
+    if n == 1 and not CFG.get('filter_1', False):
         return ''
     return CFG.get('raid_%d' % n) or ''
 
@@ -1259,12 +1332,17 @@ def click_card(index):
     return click_viewport(int(point['x']), int(point['y']))
 
 
+def preset_thresholds(preset=None):
+    n = normalize_assist_preset(ASSIST_PRESET if preset is None else preset)
+    return CFG.get('hp_thresholds_%d' % n) or CFG['hp_thresholds']
+
+
 def ok_cand(v):
     # Pre-capacity snapshots used six players. Keep the console's proportional tiers.
     capacity = v.get('cap')
     return policy.eligible(v.get('count'), v.get('hp'),
                            6 if capacity is None else capacity,
-                           CFG['hp_thresholds'], proportional=True)
+                           preset_thresholds(), proportional=True)
 
 
 is_priority_candidate = policy.is_priority_candidate
@@ -1567,6 +1645,8 @@ def run(dry=False):
             if stop_requested():
                 finish_stop_request()
                 return
+            if RT.paused:
+                _IDLE_WATCH.reset()
             RT.wait_if_paused()                # 暫停時卡在這裡（每 0.2 秒看一次）
             if stop_requested():
                 finish_stop_request()
@@ -1663,7 +1743,7 @@ def run(dry=False):
             if preset_result == 'switched' and ASSIST_PRESET != 1:
                 txt = read_text()
             set_phase('refresh')
-            fast_pick = ASSIST_PRESET == 1
+            fast_pick = ASSIST_PRESET == 1 and not CFG.get('filter_1', False)
             old_fp = None
             if fast_pick:
                 # 更新前先記住名單；名稱不篩、HP／人數也不看，更新後第一張就進。
@@ -1779,13 +1859,35 @@ def run(dry=False):
                 continue
             # ---- 戰鬥：等 DOM 說「可以出招」-> reload 清入場動畫 -> 點擊 FULL -> 等回合轉 ----
             set_phase('battle')
-            st = wait_battle_ready(45)
+            st = wait_battle_ready(45, allow_attack=True)
+            if st and not st.get('ready'):
+                if attack_fallback():
+                    if record_fallback():
+                        return
+                    continue
+                stop_and_capture('攻擊按鈕已變更，未點擊', kind='stop')
+                return
             if not st:
+                if attack_fallback():
+                    if record_fallback():
+                        return
+                    continue
                 log('battle screen not ready in 45s -> continue')
                 continue
             log('battle ready (TURN %s)' % st.get('turn'))
-            st = reload_and_wait_battle(45)
+            st = reload_and_wait_battle(45, allow_attack=True)
+            if st and not st.get('ready'):
+                if attack_fallback():
+                    if record_fallback():
+                        return
+                    continue
+                stop_and_capture('攻擊按鈕已變更，未點擊', kind='stop')
+                return
             if not st:
+                if attack_fallback():
+                    if record_fallback():
+                        return
+                    continue
                 log('reload 之後戰鬥畫面未 ready -> continue')
                 continue
             turn0 = turn_number(st)
@@ -1971,7 +2073,7 @@ def _opt(opts, key, default=None):
 
 def find_live_port(profile_dir=None):
     """目前活著的 debug port：先看 .debug_port，再掃這個 profile 的 Chrome。"""
-    sticky = read_sticky_port()
+    sticky = None if _opt(opts, 'profile_dir') else read_sticky_port()
     if sticky and cdp.port_alive(sticky):
         return sticky
     return existing_port(profile_dir or os.path.join(HERE, 'chrome-profile'))
@@ -2105,6 +2207,11 @@ def apply_config(values, save=False, path=None):
     程式碼都不會突然看到舊的內容。`RT.config_rev` 每次 +1，讓 PROBE_JS 快取
     失效，同時也是 UI 用來判斷「設定有沒有換過」的依據。
     """
+    # Preserve custom shared thresholds from older configuration files.
+    values = dict(values or {})
+    if 'hp_thresholds' in values:
+        for n in range(1, 5):
+            values.setdefault('hp_thresholds_%d' % n, values['hp_thresholds'])
     merged, errors = gbf_config.validate(values, base=CFG)
     if errors:
         return None, errors, RT.config_rev
@@ -2164,23 +2271,47 @@ def _wait_for_gbf_page(timeout=30.0):
 
 
 def _wait_one_cycle_supporter(target, timeout=45.0):
-    """等目標網址的サポーター畫面；任何不確定（非目標網址、登入頁）都不回 True。"""
-    deadline = time.time() + float(timeout)
-    while time.time() < deadline:
+    """Wait for the target's actual actionable OK, allowing one safe navigation retry."""
+    deadline = time.monotonic() + float(timeout)
+    retry_at = time.monotonic() + min(12.0, float(timeout) / 2)
+    retried = False
+    selector = one_cycle_supporter_ok_selector(target)
+    last_url = ''
+    while time.monotonic() < deadline:
         check_stop()
         try:
             txt = read_text()
             cur = page_url() or ''
+            last_url = cur
+            if _one_cycle_login_screen(txt):
+                raise NeedsLogin('現在是登入／帳號選擇畫面')
+            if cur.rstrip('/') == target.rstrip('/') and 'サポーター' in txt:
+                point = evaluate(_js(POINT_JS, sel=selector)) if selector else None
+                if point:
+                    return txt
+            # The game can replace the requested hash with its home page during startup.
+            # Retry only from a known safe official page, never from a battle or a popup.
+            if not retried and time.monotonic() >= retry_at:
+                parts = urlsplit(cur)
+                route = parts.fragment
+                safe_route = (route in ('', 'mypage', 'quest/assist')
+                              or route.startswith(('quest/index/', 'result/')))
+                if (parts.scheme == 'https' and parts.netloc == 'game.granbluefantasy.jp'
+                        and safe_route and cur != target):
+                    st = _battle_state_raw()
+                    check_challenge(st)
+                    if (st.get('url') == cur and not st.get('dialog') and not st.get('ready')
+                            and not st.get('turn') and not st.get('attack')):
+                        retried = True
+                        log('單次流程：頁面回到安全首頁／列表，重新開啟目標一次')
+                        cdp_call('Page.navigate', {'url': target}, timeout=30)
+                        note('navigate', url=target)
         except (CaptchaDetected, StopRequested, NeedsLogin):
             raise
         except Exception as e:
             log('單次流程：等待頁面載入中（略過這次讀取）', repr(e))
-            txt, cur = '', ''
-        if _one_cycle_login_screen(txt):
-            raise NeedsLogin('現在是登入／帳號選擇畫面')
-        if cur.rstrip('/') == target.rstrip('/') and 'サポーター' in txt:
-            return txt
         sleep_i(rnd(0.35, 0.65))
+    log('單次流程：目標畫面／可點 OK 等待逾時，最後網址', last_url[:150])
     return None
 
 
@@ -2209,7 +2340,10 @@ def click_one_cycle_full():
     if '#raid' not in url or not st.get('ready') or turn_number(st) is None:
         log('！單次流程：按 FULL 前戰鬥狀態已改變（%s）-> 停止' % url[:100])
         return False
-    if not click_sel(CFG['full_attack_sel'], jit=2):
+    if st.get('full_active'):
+        log('單次流程：FULL 已啟動，保持目前狀態')
+        return True
+    if not click_sel(CFG['full_attack_sel'], jit=0):
         log('！單次流程：找不到可點的 FULL 按鈕 -> 不點座標，停止')
         return False
     return True
@@ -2247,6 +2381,8 @@ def _wait_one_cycle_turn2(timeout=None):
     deadline = time.time() + timeout
     started = time.time()
     interval = CFG['poll_min']
+    attack_sent = False
+    log('單次流程：等待 TURN 2；FULL 未啟動時最多補按一次攻擊')
     while True:
         check_stop()
         st = battle_state() or {}
@@ -2263,6 +2399,20 @@ def _wait_one_cycle_turn2(timeout=None):
             log('！單次流程：等 TURN 2 時出現非預期彈窗 -> 停止（不按任何 OK）')
             return False
         now = time.time()
+        if (not attack_sent and now - started >= 7
+                and t == 1 and st.get('attack') and not st.get('full_active')
+                and not st.get('dialog') and not st.get('cutin', '').strip()):
+            # A visible FULL button alone does not prove the battle started.
+            fresh = battle_state() or {}
+            check_challenge(fresh)
+            if (fresh.get('url') == url and turn_number(fresh) == 1
+                    and fresh.get('attack') and not fresh.get('full_active')
+                    and not fresh.get('dialog') and not fresh.get('cutin', '').strip()):
+                attack_sent = True
+                if not click_sel('.btn-attack-start', jit=0):
+                    log('！單次流程：攻擊鍵已不可點，停止')
+                    return False
+                log('單次流程：FULL 未推進回合，已補按一次攻擊')
         if now >= deadline:
             log('！單次流程：等了 %.0f 秒仍未到 TURN 2 -> 停止' % timeout)
             return False
@@ -2493,6 +2643,7 @@ def run_one_cycle(url=None, loop=False):
     loop=True 時一輪按完 Next 到結果畫面後，自動回到目標 supporter 網址繼續下一輪，
     直到使用者停止或任一步中止。
     """
+    global BATTLES_DONE
     target = url or ONE_CYCLE_URL
     if not one_cycle_url_parts(target):
         log('！單次流程：目標網址格式不允許（只接受 #quest/supporter/<關卡ID>/<難度>）：%r'
@@ -2527,8 +2678,11 @@ def run_one_cycle(url=None, loop=False):
     if not gbf_ok:
         log('！單次流程：目前不是 GBF 分頁 -> 不執行')
         return '單次流程未開始：目前不是 GBF 分頁'
-    if ('#raid' in cur or '#result' in cur or st.get('result') or st.get('ready')
-            or st.get('dialog') or st.get('turn') is not None):
+    # A completed result page can be used to start the next explicit run.
+    # Never navigate away from an active battle or an open dialog.
+    result_page = bool(re.search(r'#result(?:/|$)', cur))
+    if ('#raid' in cur or st.get('ready') or st.get('dialog')
+            or ((not result_page) and (st.get('result') or st.get('turn') is not None))):
         log('！單次流程：目前畫面不是安全的首頁／列表狀態（%s）-> 不執行' % cur[:100])
         return '單次流程未開始：目前畫面不是安全的首頁或列表'
 
@@ -2553,9 +2707,11 @@ def run_one_cycle(url=None, loop=False):
             result = _run_one_cycle_round(target)
         if result.startswith('單次流程完成'):
             rounds += 1
+            BATTLES_DONE += 1
+            RT.stats(battles_done=BATTLES_DONE)
             last_success = result
             log('單次流程：第 %d 輪完成（進場 → FULL AUTO → TURN 2 → 撤退 → Next）' % rounds)
-            if not loop:
+            if not loop or (MAX_BATTLES and rounds >= MAX_BATTLES):
                 return result
             continue
         if rounds > 0 and result in entry_failures:
@@ -2568,25 +2724,7 @@ def run_one_cycle(url=None, loop=False):
 
 def _run_one_cycle_round(target):
     """執行一輪（呼叫前必須已確認目前不是戰鬥中、可以安全導航）。"""
-    log('單次流程開始：先清空分頁，再開啟', target)
-    cdp_call('Page.navigate', {'url': 'about:blank'}, timeout=30)
-    note('navigate', url='about:blank')
-    deadline = time.time() + 10.0
-    while True:
-        check_stop()
-        try:
-            cur = page_url() or ''
-        except (CaptchaDetected, StopRequested):
-            raise
-        except Exception:
-            cur = ''
-        if cur.startswith('about:blank'):
-            break
-        if time.time() >= deadline:
-            log('！單次流程：無法清空目前分頁 -> 不前往目標')
-            return '單次流程未開始：無法清空目前分頁'
-        sleep_i(rnd(0.1, 0.2))
-
+    log('單次流程開始：直接開啟目標', target)
     cdp_call('Page.navigate', {'url': target}, timeout=30)
     note('navigate', url=target)
     log('單次流程：已開啟目標，等待サポーター畫面')
@@ -2672,6 +2810,9 @@ def session_options(values=None):
     return out
 
 
+from run_lock import exclusive_input, InputBusy
+
+@exclusive_input
 def run_session(opts=None):
     """跑一次完整的自動刷本（命令列與 Web UI 共用的入口）。回傳結束原因字串。
 
@@ -2680,8 +2821,12 @@ def run_session(opts=None):
     """
     global PORT, LIST_URL, TARGET_ID, KEEP_CHROME, MAX_BATTLES, SKIP_CUTIN
     global STOPPED, BATTLES_DONE, ASSIST_PRESET
+    global _IDLE_ENABLED, _IDLE_SAMPLE
 
     o = session_options(opts)
+    _IDLE_WATCH.reset()
+    _IDLE_SAMPLE = 0.0
+    _IDLE_ENABLED = not o['dry']
     # The web console can start multiple consecutive sessions in the same process.
     LIST_URL = o['list_url']
     TARGET_ID = None
@@ -2838,4 +2983,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except InputBusy as exc:
+        print(exc)
+        raise SystemExit(1)

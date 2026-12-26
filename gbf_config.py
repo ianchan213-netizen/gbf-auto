@@ -21,6 +21,8 @@ FORMAT_VERSION = 1
 
 # ===================== 預設值（與舊版 CFG 逐項相同）=====================
 DEFAULTS = {
+    'raid_1': '',
+    'filter_1': False,
     'raid_2': '邂逅、黒銀の翼HL',
     'raid_3': '禁望：ナロフィルミダス',
     'raid_4': 'シエテＨＬ',
@@ -34,6 +36,10 @@ DEFAULTS = {
     'list_scroll_max': 8,
     'list_scroll_ratio': 0.85,
     'hp_thresholds': DEFAULT_TIERS,
+    'hp_thresholds_1': DEFAULT_TIERS,
+    'hp_thresholds_2': DEFAULT_TIERS,
+    'hp_thresholds_3': DEFAULT_TIERS,
+    'hp_thresholds_4': DEFAULT_TIERS,
 
     'full_attack': (124, 415),
     'full_attack_sel': '.btn-auto',
@@ -82,10 +88,16 @@ DEFAULTS = {
 # (key, group, label, help, type, {min,max,step,unit,advanced})
 # advanced=True 的收進 UI 的「進階／校準」折疊區（平常不需要動）。
 _S = [
+    ('filter_1', '救援設定 1', '啟用設定 1 篩選', '關閉時維持更新後直接選第一張卡。開啟後使用設定 1 的名稱及門檻。', 'bool', {}),
+    ('raid_1', '救援設定 1', 'Raid 名稱', '啟用篩選時使用；留空表示不限制名稱。', 'str', {}),
+    ('hp_thresholds_1', '救援設定 1', '人數／HP 門檻', '每列為六人基準人數上限及最低 HP%；其他容量按比例換算。', 'pairs_int', {}),
+    ('hp_thresholds_2', '救援設定 2', '人數／HP 門檻', '每列為六人基準人數上限及最低 HP%；其他容量按比例換算。', 'pairs_int', {}),
+    ('hp_thresholds_3', '救援設定 3', '人數／HP 門檻', '每列為六人基準人數上限及最低 HP%；其他容量按比例換算。', 'pairs_int', {}),
+    ('hp_thresholds_4', '救援設定 4', '人數／HP 門檻', '每列為六人基準人數上限及最低 HP%；其他容量按比例換算。', 'pairs_int', {}),
     # ---- 目標 ----
-    ('raid_2', '目標', '救援設定 2 Raid 名稱', '救援設定 2 要打的卡片名稱（包含這個文字即可）；救援設定 1 不看名稱。', 'str', {}),
-    ('raid_3', '目標', '救援設定 3 Raid 名稱', '救援設定 3 要打的卡片名稱（包含這個文字即可）；救援設定 1 不看名稱。', 'str', {}),
-    ('raid_4', '目標', '救援設定 4 Raid 名稱', '救援設定 4 要打的卡片名稱（包含這個文字即可）；救援設定 1 不看名稱。', 'str', {}),
+    ('raid_2', '目標', '救援設定 2 Raid 名稱', '救援設定 2 要打的卡片名稱（包含這個文字即可）；', 'str', {}),
+    ('raid_3', '目標', '救援設定 3 Raid 名稱', '救援設定 3 要打的卡片名稱（包含這個文字即可）；', 'str', {}),
+    ('raid_4', '目標', '救援設定 4 Raid 名稱', '救援設定 4 要打的卡片名稱（包含這個文字即可）；', 'str', {}),
     ('url_marker', '目標', '網址特徵', 'GBF 分頁的網址必須包含這個字串。', 'str', {'advanced': True}),
     ('title_markers', '目標', '標題特徵', '標題包含其中任一個字串才算 GBF 分頁（CAPTCHA 頁標題會變成英文，藉此分辨）。', 'str_list', {'advanced': True}),
     ('fallback_list_url', '目標', '後備列表網址',
@@ -93,7 +105,7 @@ _S = [
      '全新下載、第一次使用的人就是靠這一項才不會原地空轉。', 'str', {}),
 
     # ---- 救援一覧 ----
-    ('hp_thresholds', '救援一覧', 'HP 門檻', '救援設定 2、3、4 用：每列是「人數上限 → 最低 HP%」，以 6 人 raid 為基準；遇到 18／30 人 raid 會按容量比例換算（例 30 人時上限 2、4 相當於 10、20 人）。人數 ≤ 換算後上限時 HP 要高於第二欄才會被選。', 'pairs_int', {}),
+    ('hp_thresholds', '舊版相容', '共用 HP 門檻', '舊版共用門檻，載入舊設定時會複製到各組。每列是「人數上限 → 最低 HP%」，以 6 人 raid 為基準；遇到 18／30 人 raid 會按容量比例換算（例 30 人時上限 2、4 相當於 10、20 人）。人數 ≤ 換算後上限時 HP 要高於第二欄才會被選。', 'pairs_int', {}),
     ('list_scroll_max', '救援一覧', '最多捲動次數', '救援設定 2、3、4 找不到候選時，列表最多往下捲幾次。', 'int', {'min': 0, 'max': 50}),
     ('list_scroll_ratio', '救援一覧', '每次捲動比例', '一次捲動幾頁（0.85 = 85% 的可視高度）。', 'float', {'min': 0.1, 'max': 1.0, 'step': 0.05, 'advanced': True}),
     ('card_sel', '救援一覧', '卡片 selector', '救援卡片的 CSS selector（遊戲改版時要重新校準）。', 'str', {'advanced': True}),

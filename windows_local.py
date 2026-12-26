@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 from PIL import ImageGrab
 
+from cdp_engine.idle import IdleWatch
 from raid_session import safe_text
 from raid_vision import ROOT, Unsafe, VerificationRequired, check_heading
 
@@ -84,6 +85,10 @@ class Desktop:
             raise Unsafe("实时模式需要 Windows 桌面")
         self.stopped = stopped
         self.clock = clock
+        self.idle_enabled = False
+        self.idle_notice = None
+        self.idle = IdleWatch()
+        self._idle_sample = 0.0
         u = self.u = ct.windll.user32
         u.GetForegroundWindow.restype = wt.HWND
         u.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
@@ -146,7 +151,28 @@ class Desktop:
         ):
             raise Unsafe("请将打开游戏的 Google Chrome 窗口置于前台")
 
+    def _watch_idle(self):
+        if not self.idle_enabled:
+            return
+        self.check()  # includes the scheduled-rest check
+        now = time.monotonic()
+        if now < self._idle_sample:
+            return
+        text = self.read()  # UI Automation verifies the official game URL
+        self._idle_sample = time.monotonic() + 10
+        if not self.idle.due({"text": text}):
+            return
+        self.frame()  # do not send a key over a verification dialog
+        self.check()
+        try:
+            self.u.keybd_event(0x74, 0, 0, 0)  # F5
+        finally:
+            self.u.keybd_event(0x74, 0, 2, 0)
+        if self.idle_notice:
+            self.idle_notice("頁面靜止超過隨機 60–100 秒，自動刷新一次")
+
     def sleep(self, s):
+        self._watch_idle()
         deadline = time.monotonic() + s
         while True:
             self.check()

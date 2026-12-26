@@ -135,6 +135,8 @@ def select(
 
 
 def choose(page, row, pbhl, emit, priority, panel=None, tiered=True):
+    if page.runtime:
+        page.runtime.stats(candidate={**row, "i": row["i"] + 1})
     cap = panel.capacity if panel else 30 if pbhl else 6
     hp = f"{row['hp']:g}%" if row.get("hp") is not None else "未知"
     emit(

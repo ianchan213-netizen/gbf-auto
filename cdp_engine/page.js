@@ -51,6 +51,7 @@
     url: location.href, epoch: performance.timeOrigin, text,
     width: innerWidth, height: innerHeight, turn: Number(digits) || null,
     full: center(full),
+    attack: center(all('.btn-attack-start').find(visible)),
     active: !!full && full.matches('[aria-pressed="true"],.active,.on,.is-active,.btn-auto-on'),
     cutin: all('.txt-cutin-party,.prt-cutin').filter(e =>
       visible(e) && !one('.txt-cutin-party',e)

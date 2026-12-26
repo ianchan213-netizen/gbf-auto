@@ -271,6 +271,8 @@ def work(kind, config, emit, stop, clock, inspect_image):
             siete=jp or dynamic or kind == "watch",
             readonly=kind != "join",
         )
+        page.runtime = config.runtime if kind == "join" else None
+        page.control_notice = log
         if kind == "watch":
             emit("正在监测专用 Chrome 验证提示 · 按 F8 停止")
             while not stop.is_set():

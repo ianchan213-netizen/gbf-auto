@@ -23,6 +23,7 @@ from raid_session import (
 )
 from raid_vision import Unsafe, VerificationRequired, check_heading
 
+from .idle import IdleWatch
 from . import notice, policy
 from .browser import ORIGIN, official
 from .limits import BackupLimit, RoomFull, has_limit, is_limit
@@ -144,6 +145,9 @@ class Page:
         self.break_notice = None
         self.runtime = None
         self.control_notice = None
+        self.idle = IdleWatch()
+        self._idle_busy = False
+        self._idle_suspended = False
 
     def check(self):
         # Timed automatic breaks happen only at a list boundary. A manual
@@ -165,6 +169,7 @@ class Page:
             raise SafeStop("已安全停止，未再选房")
         if not rt.paused:
             return
+        self.idle.reset()
         self.clock.pause()
         rt.stats(pause_ack=True)
         self.control_notice("已暂停 · 继续时重新核对列表")
@@ -179,6 +184,7 @@ class Page:
         self.check()
         if rt.stop_requested:
             raise SafeStop("已安全停止，未再选房")
+        self.idle.reset()
         self.clock.start()
         self.control_notice("继续 · 重新检查列表")
 
@@ -186,10 +192,14 @@ class Page:
         if self.runtime is None:
             self.sleep(seconds)
             return
+        self.idle.reset()
+        self._idle_suspended = True
         self.runtime.stats(wait_until=time.monotonic() + seconds)
         try:
             self.sleep(seconds, capacity=True)
         finally:
+            self._idle_suspended = False
+            self.idle.reset()
             self.runtime.stats(wait_until=None)
 
     def scheduled_break(self):
@@ -199,18 +209,27 @@ class Page:
         self.check()
         if self.pending_entry:
             raise Unsafe("参战结果未确认，不自动恢复")
+        self.idle.reset()
         self.clock.rest()
+        if self.runtime:
+            self.runtime.set_phase("rest")
+            self.runtime.begin_rest(self.clock.left())
         self.break_notice(
             f"定时休息 {self.clock.last_minutes} 分钟 · 结束后复查当前列表"
         )
-        while self.clock.left() > 0:
-            if self.runtime and self.runtime.stop_requested:
-                raise SafeStop("定时恢复已取消")
-            if self.stop.wait(min(0.25, self.clock.left())) or self.tab.closed:
+        try:
+            while self.clock.left() > 0:
+                if self.runtime and self.runtime.stop_requested:
+                    raise SafeStop("定时恢复已取消")
+                if self.stop.wait(min(0.25, self.clock.left())) or self.tab.closed:
+                    raise Unsafe("已取消定时恢复")
+            if self.stop.is_set() or self.tab.closed:
                 raise Unsafe("已取消定时恢复")
-        if self.stop.is_set() or self.tab.closed:
-            raise Unsafe("已取消定时恢复")
+        finally:
+            if self.runtime:
+                self.runtime.end_rest()
         self.clock.start()
+        self.idle.reset()
         self.check()
         self.break_notice("休息结束 · 正在重新核对游戏页面")
         self.at_list()
@@ -293,6 +312,47 @@ class Page:
             self._check_notice(result, inspect_refusal)
         if not self.readonly and not allow_limit and has_limit(result):
             raise BackupLimit("同时救援已达三场")
+        if self.runtime:
+            values = {"turn": result.get("turn")}
+            if request in {"list", "panel", "recent"}:
+                values["cards_seen"] = len(result.get("cards") or [])
+            self.runtime.stats(**values)
+            if not self.runtime.paused and not self.runtime.stop_requested:
+                phase = ("result" if result.get("done") else
+                         "battle" if result.get("turn") else
+                         "party" if supporter(result) else
+                         "list" if result.get("url") == ASSIST else None)
+                if phase:
+                    self.runtime.set_phase(phase)
+        paused = self.runtime and (self.runtime.paused or self.runtime.stop_requested)
+        if (request not in {"state", "list", "panel", "recent"} or self.readonly or recovery or allow_limit or self.pending_entry
+                or self._idle_busy or self._idle_suspended or paused
+                or result.get("dialog") or result.get("ok")):
+            self.idle.reset()
+            return result
+        if self.idle.due(result):
+            # Refresh only the verified game tab, and never an outstanding entry.
+            self._writable()
+            if self.control_notice:
+                self.control_notice("页面静止超过随机 60–100 秒 · 自动刷新一次")
+            self._idle_busy = True
+            try:
+                old_epoch = result.get("epoch")
+                if not old_epoch:
+                    raise Unsafe("无法确认页面版本，未刷新")
+                self.reload_epoch = old_epoch
+                self.tab.send("Page.reload", {"ignoreCache": False})
+                for _ in range(40):
+                    self.sleep(0.5)
+                    fresh = self.state()
+                    if fresh.get("epoch") and fresh["epoch"] != old_epoch and not loading(fresh):
+                        break
+                else:
+                    raise Stalled("静止刷新后页面未恢复")
+                return fresh if request == "state" else self.state(request)
+            finally:
+                self._idle_busy = False
+                self.idle.reset()
         return result
 
     def _check_notice(self, result, inspect_refusal):
@@ -461,6 +521,7 @@ class Page:
             "capacities",
             "active",
             "full",
+            "attack",
             "cutin",
             "cancel",
             "controlsBlocked",
@@ -662,7 +723,7 @@ class Page:
 
     def press(self, state, field):
         self._writable()
-        if field not in {"ok", "full", "refresh", "pending"}:
+        if field not in {"ok", "full", "attack", "refresh", "pending"}:
             raise Unsafe("未知按钮")
         if field == "refresh" and "panelVisible" in state:
             from .panel import Target
@@ -677,12 +738,17 @@ class Page:
             or any(latest[k] != state[k] for k in ("url", "epoch", "turn"))
             or (field != "ok" and (latest["ok"] or latest["done"]))
             or (field == "full" and (latest["active"] or latest["cutin"]))
+            or (field == "attack" and (
+                latest.get("full") or latest.get("active") or latest.get("cutin")
+                or latest.get("dialog") or not latest.get("turn")
+                or not latest["url"].split("#")[-1].startswith(("raid/", "raid_multi/"))
+            ))
             or (field == "ok" and "パーティ編成変更" in latest["text"])
         ):
             if (
                 latest["url"] == state["url"]
                 and not latest["ok"]
-                and field in ("refresh", "full", "pending")
+                and field in ("refresh", "full", "attack", "pending")
             ):
                 raise TargetChanged("按钮或回合已变化，取消旧点击")
             if (

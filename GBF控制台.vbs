@@ -1,11 +1,7 @@
-' GBF Console - hidden launcher. Double-click this file.
-' It runs the GBF console .bat next to this file with a hidden window; the bat starts pythonw.exe in the background.
 Option Explicit
-
-Dim fso, sh, here, bat
-Set fso = CreateObject("Scripting.FileSystemObject")
+Dim sh, fso, here
 Set sh = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
 here = fso.GetParentFolderName(WScript.ScriptFullName)
 sh.CurrentDirectory = here
-bat = fso.BuildPath(here, fso.GetBaseName(WScript.ScriptFullName) & ".bat")
-sh.Run """" & bat & """", 0, False
+sh.Run """" & fso.BuildPath(here, "GBF.bat") & """ web-hidden", 0, False

@@ -29,7 +29,11 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
     refreshed = False
     changed = 0
     state = initial
-    for _ in range(300):
+    attack_seen = 0
+    for poll in range(1, 301):
+        if page.runtime:
+            page.runtime.stats(polls_last=poll, text_reads_last=poll,
+                               anim_skips_last=int(refreshed))
         if state is None:
             page.sleep(0.4)
             state = page.state()
@@ -77,6 +81,41 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
             sent = False
             page.reload(state)
             emit("识别到限定帕西瓦尔三技能 · 刷新一次，复查回合")
+        elif (turn and not sent and not state.get("full")
+              and not state.get("active") and not state.get("cutin")
+              and not state.get("dialog") and state.get("attack")):
+            # Allow the battle controls a second observation to finish loading.
+            attack_seen += 1
+            if attack_seen >= 2:
+                try:
+                    page.press(state, "attack")
+                except TargetChanged:
+                    attack_seen = 0
+                    state = None
+                    continue
+                emit("未找到 FULL · 已按攻击，等待 5–10 秒后刷新")
+                import random
+                page.sleep(random.uniform(5, 10))
+                fresh = page.state()
+                if fresh["done"]:
+                    emit("已确认结算")
+                    return
+                if (not battle_page(fresh) or fresh["url"] != battle_url
+                        or fresh["epoch"] != state["epoch"] or fresh.get("ok")
+                        or fresh.get("dialog")):
+                    raise Unsafe("战斗页面已变化，未刷新")
+                page.reload(fresh)
+                for _ in range(90):
+                    page.sleep(0.5)
+                    fresh = page.state()
+                    if fresh.get("epoch") != state["epoch"] and fresh.get("epoch"):
+                        break
+                else:
+                    raise Stalled("攻击后刷新未完成")
+                emit("刷新完成 · 返回救援列表")
+                from .page import ASSIST
+                page.navigate(ASSIST)
+                return
         elif turn and state["full"] and not sent and not state.get("cutin"):
             if not state["active"]:
                 try:
@@ -92,6 +131,8 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
             else:
                 emit("FULL 已开启，保持当前状态")
             sent = True
+        if not state.get("attack") or state.get("full") or state.get("cutin"):
+            attack_seen = 0
         state = None
     raise Stalled("等待回合推进或结算超时")
 

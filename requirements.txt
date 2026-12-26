@@ -1,3 +1,4 @@
 numpy>=1.26,<3
 Pillow>=10.4,<14
 tesserocr==2.13.0
+opencc-python-reimplemented==0.1.7

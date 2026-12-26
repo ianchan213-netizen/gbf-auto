@@ -45,7 +45,7 @@ except ImportError as exc:
         sys.stderr.write(
             '\n這個 Python 缺少 numpy／Pillow，控制台需要它們才能讀取畫面。\n'
             '請先安裝：\n\n    %s -m pip install Pillow numpy\n\n'
-            '（或者直接用 GBF控制台.bat —— 它會自己挑一個真的裝好的 Python）\n\n'
+            '（或者直接用 GBF.bat web —— 它會自己挑一個真的裝好的 Python）\n\n'
             % (sys.executable or 'python'))
         raise SystemExit(1)
     raise
@@ -716,7 +716,7 @@ def _open(url):
 def _ensure_std_streams():
     """pythonw 啟動時 sys.stdout／sys.stderr 是 None，print 會直接拋錯。
 
-    GBF控制台.bat 是用 pythonw 背景啟動（沒有 console）；把兩個 stream 接到
+    GBF.bat web 是用 pythonw 背景啟動（沒有 console）；把兩個 stream 接到
     webui_startup.log，啟動訊息與 traceback 才不會消失、程式也不會一印就死。
     """
     if sys.stdout is not None and sys.stderr is not None:

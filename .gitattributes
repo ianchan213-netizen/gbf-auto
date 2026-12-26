@@ -1,10 +1,5 @@
-*.bat -text
-RaidDesk.bat text eol=crlf
-Build-Windows.bat text eol=crlf
+*.bat text eol=crlf
 packaging/Check.bat text eol=crlf
 raid_reader.ps1 text eol=crlf
 *.traineddata binary
 *.vbs text eol=crlf
-"GBF自動刷本CDP.bat" text eol=crlf
-"GBF控制台.bat" text eol=crlf
-"GBF自動刷本.bat" text eol=crlf

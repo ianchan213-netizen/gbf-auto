@@ -305,7 +305,7 @@ class UiaTests(unittest.TestCase):
         self.assertFalse(g.captcha_present('救援依頼一覧\n新着マルチ\n救援検索'))
 
     def test_bat_uses_relative_paths(self):
-        with open(os.path.join(ROOT, 'GBF自動刷本.bat'), 'r', encoding='utf-8') as f:
+        with open(os.path.join(ROOT, 'GBF.bat'), 'r', encoding='utf-8') as f:
             bat = f.read()
         self.assertIn('%~dp0', bat)
         self.assertNotIn('aRSir', bat)

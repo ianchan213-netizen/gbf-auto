@@ -152,6 +152,15 @@ PAGE = """<!doctype html>
   window.__fixtureReady = true;
 
   window.addEventListener('hashchange', function () {
+    if (location.hash === '#quest/supporter/104061/3') {
+      $('top').hidden = true;
+      $('supporter').hidden = false;
+      $('battle').hidden = true;
+      $('result').hidden = true;
+      $('command-end').hidden = true;
+      $('full').hidden = false;
+      document.querySelector('#js-turn-num-count > div').className = '';
+    }
     if (location.hash.indexOf('#result/empty/') === 0) {
       $('top').hidden = true;
       $('supporter').hidden = true;

@@ -11,7 +11,7 @@
 
 ## 開始前
 
-需要 Windows 10 或 11 x64、Google Chrome、Windows PowerShell 5.1，原始碼版另需 Python 3.12 x64（包含 Tk）。雙擊 `RaidDesk.bat` 建立獨立的 `.raid-venv` 虛擬環境。首次下載依賴及 [tessdata_fast 英文模型](https://github.com/tesseract-ocr/tessdata_fast)。模型使用固定版本並驗證 SHA-256。所有畫面分析在本機進行。
+需要 Windows 10 或 11 x64、Google Chrome、Windows PowerShell 5.1，原始碼版另需 Python 3.12 x64（包含 Tk）。雙擊 `GBF.bat` 建立獨立的 `.raid-venv` 虛擬環境。首次下載依賴及 [tessdata_fast 英文模型](https://github.com/tesseract-ocr/tessdata_fast)。模型使用固定版本並驗證 SHA-256。所有畫面分析在本機進行。
 
 ### 專用 Chrome 後台模式
 
@@ -93,7 +93,7 @@
 2. 「只读检查窗口」只讀取目前可見的房間。日文依 Windows UI Automation 的倒數文字位置對應 HP 條。
 3. 「开始参战」需確認。跨頁優先找 1/6 且 HP ≥ 90% 的房間。其餘按 1–2 人 ≥ 50%、3–4 人 ≥ 70%、5 人 ≥ 90% 篩選。選擇前再次核對房間和位置。
 4. 首次 FULL 前等待 3.5–5 秒。之後若 5 秒沒有進展，重新整理再試。遇到同時救援三場上限，確認一次後等待 175–200 秒再返回。兩項等待可在分頁調整，僅對當次工具有效。F8 和休息計時可中止等待。
-5. 七劍 GUI 僅使用起始前台視窗，不自動切回、重新綁定或搶回焦點。找不到畫面、書籤或可讀文字時請先人工確認。命令列版仍可從 `GBF自動刷本.bat` 啟動。
+5. 七劍 GUI 僅使用起始前台視窗，不自動切回、重新綁定或搶回焦點。找不到畫面、書籤或可讀文字時請先人工確認。命令列版仍可從 `GBF.bat desktop-cli` 啟動。
 
 ### 前台視窗模式的英文大巴
 
@@ -125,7 +125,7 @@
 - `raids.json` 每個項目提供 `display`、英文遊戲原題 `title`、`capacity` 和 `min_hp`。新增其他副本時不要沿用大巴專用 `reference`。相同紅色卡片版面可先用截圖測試。其他版面需另加定位規則及測試。
 - `raid_vision.py` 負責圖像定位和本機 OCR。卡片先按可見列定位，文字與圖像一致時可使用 Windows UI Automation 人數。OCR 依座標配對，避免漏讀一行後錯位。
 - `raid_session.py` 控制參戰、等待、停止和休息。`windows_local.py` 和 `raid_reader.ps1` 核對前台視窗、遊戲網域及輸入位置。若系統限制 PowerShell、Chrome 沒提供頁面文字或有多個可見文件，工具會拒絕操作。
-- `Build-Windows.bat` 在 Windows 打包 PyInstaller 目錄版，需保留整個輸出目錄。個人參考不會自動打包。`packaging/launcher.c` 則是可攜版的原生啟動器，使用旁邊的 Python 執行環境。
+- `GBF.bat build` 在 Windows 打包 PyInstaller 目錄版，需保留整個輸出目錄。個人參考不會自動打包。`packaging/launcher.c` 則是可攜版的原生啟動器，使用旁邊的 Python 執行環境。
 
 以下指令使用已安裝依賴的 Python，預設只跑離線測試。設定 `RECENT_IMAGE` 可測試兩個 Joined 標記的 479 × 1118 英文 Recent 畫面。可用 `MIXED_RECENT_IMAGE`、`NEW_LIMIT_IMAGE` 和 `FULL_RAID_IMAGE` 測試混合 EP、三場上限及單房滿員畫面。另設 `LIST_IMAGE`、`PARTY_IMAGE` 與 `VERIFY_IMAGE` 環境變數，分別指向五列大巴樣本、已登記的參戰頁及英文驗證提示截圖，可重跑樣本測試。水大巴樣本測試另需設定 `WATER_IMAGE`、`READY_IMAGE`、`OFF_IMAGE` 和 `SUMMON_IMAGE`，並先登記水隊。選用的上限提示圖像特徵只保存在本機，公開版本使用網頁文字與按鈕判斷。原始樣本不隨原始碼公開。
 
@@ -137,3 +137,9 @@ python -m unittest discover -s tests -v
 node tests/test_cdp_page.js
 python raid_desk.py --inspect "finder.webp" "party.webp"
 ```
+
+## 桌面救援设置
+
+打开 Raid Desk 的「救援设置」页即可编辑四组 Raid 名称与人数／HP 门槛。切换编号会保留当前输入，按「保存设置」写入本机。每行填写六人基准人数上限和最低 HP%，例如 `2,50`。第 1 组可选择是否启用筛选。
+
+在「控制」页选择「执行所选模式」、「执行一轮」或「循环执行」。撤退模式需填写官方 supporter 网址。，F8 立即停止，安全停止会等待当前轮结束。此页使用专用 Chrome 的 CDP 流程，暂停按钮仅适用于原本的当前面板模式。设置保存在 `%LOCALAPPDATA%\GBF-RaidDesk\raid-presets.json`。

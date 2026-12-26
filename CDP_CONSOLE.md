@@ -22,7 +22,7 @@
 
 ## 用法
 
-1. 雙擊 `GBF自動刷本CDP.bat`
+1. 雙擊 `GBF.bat cdp`
 2. 腳本會自己開一個帶**隨機 debug port** 的 Chrome（用 `chrome-profile/` 這個獨立 profile）
    → 連線到 GBF 分頁 → 清未確認バトル → 開始刷
 3. 停止：console 按 `Ctrl+C`（或者直接關 console；Chrome 會跟著關閉）
@@ -81,7 +81,7 @@ python gbf_cdp.py --no-skip-cutin
 
 ```bat
 :: 推薦：雙擊 GBF控制台.vbs（完全不會出現 console 視窗）
-:: 或雙擊 GBF控制台.bat（短暫閃一下 cmd 視窗就自動消失）
+:: 或雙擊 GBF.bat web（短暫閃一下 cmd 視窗就自動消失）
 :: 或者直接跑：
 python gbf_webui.py
 ```
@@ -101,7 +101,7 @@ python gbf_webui.py
 
 ![控制台狀態頁](webui/shots/status.png)
 
-> 用 `GBF控制台.bat`／`GBF控制台.vbs` 啟動時是背景的 `pythonw.exe`，**沒有 console
+> 用 `GBF.bat web`／`GBF控制台.vbs` 啟動時是背景的 `pythonw.exe`，**沒有 console
 > 視窗**；要關掉整個控制台，請按網頁右上角的「**結束控制台**」（正在跑的工作會先立即
 > 停止），或到工作管理員結束 `pythonw.exe`。
 >
@@ -236,7 +236,7 @@ python gbf_webui.py --verbose          :: 印出每個 HTTP 請求
 這份 repo **不含任何人的登入狀態**（`chrome-profile/`、`config.json`、log、截圖全部不納入 git）。
 別人下載後第一次跑，流程是：
 
-1. 雙擊 `GBF控制台.bat` → 瀏覽器開控制台。
+1. 雙擊 `GBF.bat web` → 瀏覽器開控制台。
 2. 按「開始」→ 自動開一個帶 `chrome-profile/` 的 Chrome。**第一次會停在登入畫面**，
    控制台階段顯示「**需要手動登入**」並結束（不是「正常結束」也不是錯誤）——
    在那個 Chrome 視窗登入一次即可。
@@ -591,8 +591,8 @@ full-auto 的自動召喚／技能有時動畫很長。偵測到 cut-in 就會 `
 | `webui/` | 控制台前端（`index.html`／`app.js`／`style.css`／`bg.png`）與 API 契約 `API.md` |
 | `cdp_engine/ref_turn1.png` | TURN 標籤模板（後備用；主流程已改用 DOM 讀回合） |
 | `chrome-profile/` | 獨立 Chrome profile（登入狀態；不納入 git） |
-| `GBF自動刷本CDP.bat` | 入口（命令列版） |
-| `GBF控制台.bat` | 入口（控制台版；用 `pythonw` 背景啟動、自動開瀏覽器，不保留 console 視窗） |
+| `GBF.bat cdp` | 入口（命令列版） |
+| `GBF.bat web` | 入口（控制台版；用 `pythonw` 背景啟動、自動開瀏覽器，不保留 console 視窗） |
 | `GBF控制台.vbs` | 無視窗啟動器：用隱藏視窗執行上面的 bat，連 cmd 閃一下都不會 |
 | `config.json` | 你改過的設定（不納入 git） |
 | `tests/test_cdp.py` | 控制台核心離線測試（假 WebSocket server，不需要 Chrome 和遊戲；含 10 個「全新使用者」） |

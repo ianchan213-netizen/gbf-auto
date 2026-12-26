@@ -142,6 +142,28 @@ class BattleTests(unittest.TestCase):
                 )
             page.press.assert_not_called()
 
+    def test_attack_fallback_refreshes_once_and_returns_to_list(self):
+        from cdp_engine.page import ASSIST
+        from unittest.mock import patch
+        missing = state(full=None, attack=[200, 300])
+        page = Mock()
+        page.state.side_effect = [missing, missing, state(epoch=2)]
+        with patch("random.uniform", return_value=7):
+            full_turn(page, Mock(), skip_cutin=True, initial=missing)
+        page.press.assert_called_once_with(missing, "attack")
+        page.reload.assert_called_once_with(missing)
+        page.sleep.assert_any_call(7)
+        page.navigate.assert_called_once_with(ASSIST)
+
+    def test_attack_fallback_stops_if_page_changes(self):
+        missing = state(full=None, attack=[200, 300])
+        page = Mock()
+        page.state.side_effect = [missing, state(url=BATTLE + "0")]
+        with self.assertRaises(Unsafe):
+            full_turn(page, Mock(), skip_cutin=True, initial=missing)
+        page.reload.assert_not_called()
+        page.navigate.assert_not_called()
+
     def test_turn_timeout_without_repeated_input(self):
         page = Mock()
         page.state.return_value = state()

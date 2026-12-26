@@ -40,3 +40,27 @@ jobs:
         run: |
           node --check webui/app.js
           node tests/test_cdp_page.js
+
+  windows-offline:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install offline dependencies
+        run: python -m pip install "numpy>=1.26,<3" "Pillow>=10.4,<14"
+      - name: Compile and test
+        run: |
+          python -m compileall -q .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check webui/app.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/test_cdp_page.js

@@ -2,12 +2,15 @@
 
 本整合分支保留原有入口，另收錄 gbf-cdp 的控制台與命令列。詳見[整合範圍與測試方法](INTEGRATION.md)。一次只執行一個入口。自動操作可能導致遊戲帳號受限。
 
-| 入口 | 使用方式 |
+| 啟動方式 | 功能 |
 | --- | --- |
-| [RaidDesk.bat](RAID_DESK.md) | 預設跟隨 Finder 目前面板，支援唯讀檢查、驗證提醒與休息計時。可選專用 Chrome 後台 CDP 或前台視窗。F8 停止工具，切走視窗只會停止前台模式。 |
-| `GBF自動刷本.bat` | 保留日文シエテＨＬ命令列循環。下文說明此入口。 |
-| [GBF控制台.bat](CDP_CONSOLE.md) | gbf-cdp 的本機網頁控制台。使用獨立設定，未套用 Raid Desk 的水隊核對。 |
-| `GBF自動刷本CDP.bat` | 與網頁控制台共用 gbf_cdp.py。詳見 [CDP 說明](CDP_CONSOLE.md)。 |
+| `GBF.bat` | 預設開啟 Raid Desk |
+| `GBF.bat web` | 網頁控制台 |
+| `GBF.bat cdp` | CDP 命令列 |
+| `GBF.bat desktop-cli` | 前台命令列 |
+| `GBF.bat build` | 建置 Windows 目錄版 |
+
+也可雙擊 `GBF控制台.vbs` 隱藏命令列開啟網頁控制台。詳見 [Raid Desk](RAID_DESK.md) 和 [CDP 說明](CDP_CONSOLE.md)。
 
 ### Raid Desk 後台模式
 
@@ -34,7 +37,7 @@
 | `gbf_auto.py` | 主程式（ctypes 滑鼠鍵盤 + PIL 畫面比對 + PowerShell UIA 讀文字） |
 | `uia.ps1` | UI Automation 輔助：讀 Chrome Document 文字、Invoke 書籤「本」、按同名 Button |
 | `ref_turn1.png` | TURN 1 標籤的模板圖（normalized correlation） |
-| `GBF自動刷本.bat` | 桌面入口（以 `%~dp0` 定位所在資料夾） |
+| `GBF.bat desktop-cli` | 桌面入口（以 `%~dp0` 定位所在資料夾） |
 | `tests/test_logic.py` | 不開遊戲也能執行的離線回歸測試 |
 
 ## 需求
@@ -47,7 +50,7 @@
 
 ## 用法
 
-1. 雙擊 `GBF自動刷本.bat`（會自動用 `.venv`、`py -3` 或 `python`；缺檔案／缺套件會提示）
+1. 雙擊 `GBF.bat desktop-cli`（會自動用 `.venv`、`py -3` 或 `python`；缺檔案／缺套件會提示）
 2. 停止：console 按 `Ctrl+C`，或直接關閉視窗
 3. 離線測試：`python -m unittest discover -s tests -v`
 
@@ -85,3 +88,13 @@
 
 - 只供個人備份／研究用途；自動化可能違反遊戲條款，自行衡量風險。
 - `gbf_auto.log` 是運行 log，不會提交到 Git。
+
+### CDP 攻擊備援
+
+Raid Desk 後台及 CDP 控制台在戰鬥頁找不到 FULL、且可確認攻擊按鈕時，會按一次攻擊，等待 5–10 秒，刷新一次後返回救援列表。若頁面切換、出現驗證或無法確認按鈕，會停止或交由既有流程處理。前台實體滑鼠模式不使用此備援。
+
+### 單次／循環與四組救援設定
+
+使用 `GBF.bat web` 或 `GBF控制台.vbs` 開啟網頁控制台。控制頁可輸入 supporter 目標網址，執行一輪或循環。設定頁的「救援設定 1–4」各自保存 Raid 名稱與人數／HP 門檻。第 1 組預設直接選第一張卡，可開啟篩選。第 2–4 組預設使用各自名稱與門檻。
+
+單次／循環使用目標網址及 FULL → TURN 2 → 撤退 → Next 流程。安全停止會完成目前一輪，立即停止會中止輸入。此功能由網頁控制台提供，Raid Desk 的目前面板流程維持原樣。

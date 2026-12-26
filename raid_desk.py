@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from desk_theme import Palette as C, FONT_FAMILY
+from desk_theme import (apply_theme, set_palette, load_mode, save_mode,
+                        recolor_widgets, set_titlebar_mode)
+from desk_language import DisplayVar, trad, localize_widgets
 import argparse
 import ctypes
 import math
@@ -24,7 +28,7 @@ from cdp_engine import panel as finder_panel
 from cdp_engine import session as cdp_session
 from cdp_engine.verification import alert_async
 from desk_console import ConsoleViews, log_line
-from gbf_runtime import Runtime
+from gbf_runtime import RT
 from raid_session import BreakClock, Options, is_finder, run_session, safe_text
 from raid_vision import (
     TEAM_FILE,
@@ -136,24 +140,30 @@ def mmss(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
+APP_VERSION = "5"
+
+
 class Desk(ConsoleViews):
     def __init__(self, root):
         import tkinter as tk
         from tkinter import ttk
 
         self.root = root
-        root.title("GBF   /   救援助手   ·   当前面板版 5")
-        root.configure(bg="#f1f4f8")
+        self.theme_mode = load_mode()
+        set_palette(self.theme_mode)
+        root.title(f"GBF / 救援助手 v{APP_VERSION}")
+        root.configure(bg=C.BG)
         root.resizable(True, True)
         root.minsize(630, 635)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.bus = queue.Queue()
-        self.runtime = Runtime()
+        self.runtime = RT
+        self.preset_running = False
         self.stop = self.runtime.stop_event
         self.running_cdp = False
-        self.phase = tk.StringVar(value="就绪")
-        self.metric = tk.StringVar(value="已核实 0 场")
-        self.wait_label = tk.StringVar(value="等待开始")
+        self.phase = DisplayVar(value="就绪")
+        self.metric = DisplayVar(value="已核实 0 场")
+        self.wait_label = DisplayVar(value="等待开始")
         self.notify_popup = tk.BooleanVar(value=False)
         self.list_scroll_max = tk.IntVar(value=8)
         self.unclaimed_every = tk.IntVar(value=2)
@@ -167,9 +177,9 @@ class Desk(ConsoleViews):
         self.fire = tk.BooleanVar(value=False)
         self.repeat = tk.BooleanVar(value=False)
         self.refresh = tk.BooleanVar(value=False)
-        self.status = tk.StringVar(value="就绪 · 尚未操作游戏")
+        self.status = DisplayVar(value="就绪 · 尚未操作游戏")
         self.timing = tk.StringVar(value="00:00")
-        self.label = tk.StringVar(value="本地运行时长")
+        self.label = DisplayVar(value="本地运行时长")
         self.auto_resume = tk.BooleanVar(value=True)
         self.auto_run = False
         self.follow_tiers = tk.BooleanVar(value=True)
@@ -182,87 +192,75 @@ class Desk(ConsoleViews):
         self.idle = tk.IntVar(value=defaults.idle_refresh)
         self.low = tk.IntVar(value=defaults.max3_rest[0])
         self.high = tk.IntVar(value=defaults.max3_rest[1])
-        self.subtitle = tk.StringVar()
+        self.subtitle = DisplayVar()
         self.alert = False
         self.defaults = self.values()
-        font = ("Microsoft YaHei UI", 10)
+        font = (FONT_FAMILY, 11)
         root.option_add("*Font", font)
         style = ttk.Style()
-        style.theme_use("clam")
-        style.configure("TCombobox", fieldbackground="#ffffff", padding=6)
-        style.configure("TSpinbox", padding=4, fieldbackground="#ffffff")
-        style.configure("TCheckbutton", background="#ffffff", font=font)
-        style.map("TCheckbutton", background=[("active", "#edf6fb")])
-        style.configure("Panel.TCheckbutton", background="#f1f4f8")
-        style.configure("TRadiobutton", background="white", font=font)
-        style.configure("TButton", font=font, padding=(6, 5), foreground="#203f60")
-        style.configure(
-            "TNotebook", background="#f1f4f8", borderwidth=0, tabmargins=(0, 0, 0, 0)
-        )
-        style.configure(
-            "TNotebook.Tab",
-            padding=(19, 6),
-            background="#e2eaf3",
-            foreground="#48637d",
-            font=("Microsoft YaHei UI", 10, "bold"),
-        )
-        style.map(
-            "TNotebook.Tab",
-            background=[("selected", "#ffffff")],
-            padding=[("selected", (19, 6))],
-            foreground=[("selected", "#08786c")],
-        )
-        header = tk.Frame(root, bg="#122745", padx=22, pady=10)
+        apply_theme(style, font)
+        root.after_idle(lambda: set_titlebar_mode(root, self.theme_mode))
+        header = tk.Frame(root, bg=C.HEADER, padx=22, pady=10)
         header.pack(fill="x")
-        tk.Label(
-            header,
-            text="GBF    救援助手",
-            font=("Microsoft YaHei UI", 16, "bold"),
-            bg="#122745",
-            fg="#f5fbff",
-        ).grid(row=0, column=0, sticky="w")
+        title_group = tk.Frame(header, bg=C.HEADER)
+        title_group.grid(row=0, column=0, sticky="w")
+        tk.Label(title_group, text="GBF  救援助手", font=(FONT_FAMILY, 16, "bold"),
+                 bg=C.HEADER, fg=C.HEADER_TEXT).pack(side="left")
+        tk.Label(title_group, text=f"v{APP_VERSION}", font=(FONT_FAMILY, 9, "bold"),
+                 bg=C.HOVER, fg=C.HEADER_TEXT, padx=7, pady=2).pack(side="left", padx=(9, 0))
+        self.theme_button = ttk.Button(title_group, text="亮色模式" if self.theme_mode == "dark" else "暗色模式",
+                                       style="Quiet.TButton", command=self.toggle_theme)
+        self.theme_button.pack(side="left", padx=(12, 0))
         tk.Label(
             header,
             textvariable=self.subtitle,
-            bg="#122745",
-            fg="#abcede",
+            bg=C.HEADER,
+            fg=C.HEADER_MUTED,
         ).grid(row=1, column=0, sticky="w")
         header.columnconfigure(0, weight=1)
         self.phase_badge = tk.Label(
             header,
             textvariable=self.phase,
-            bg="#1d4562",
-            fg="#96f2de",
+            bg=C.SUCCESS,
+            fg=C.SUCCESS_TEXT,
             padx=10,
             pady=2,
-            font=("Microsoft YaHei UI", 10, "bold"),
+            font=(FONT_FAMILY, 10, "bold"),
         )
         self.phase_badge.grid(row=0, column=1, padx=12)
-        tk.Label(header, textvariable=self.metric, bg="#122745", fg="#deecf7").grid(
+        tk.Label(header, textvariable=self.metric, bg=C.HEADER, fg=C.HEADER_TEXT).grid(
             row=1, column=1, padx=12
         )
         tk.Label(
             header,
             textvariable=self.timing,
-            bg="#122745",
-            fg="#76dbc7",
+            bg=C.HEADER,
+            fg=C.HEADER_MUTED,
             font=("Consolas", 18, "bold"),
         ).grid(row=0, column=2, sticky="e")
-        tk.Label(header, textvariable=self.label, bg="#122745", fg="#abcede").grid(
+        tk.Label(header, textvariable=self.label, bg=C.HEADER, fg=C.HEADER_MUTED).grid(
             row=1, column=2, sticky="e"
         )
         self.controls = []
         self.tabs = ttk.Notebook(root)
         control, history, settings, help_view = [
-            tk.Frame(self.tabs, bg="#f1f4f8") for _ in range(4)
+            tk.Frame(self.tabs, bg=C.BG) for _ in range(4)
         ]
         for title, tab in zip(
-            ("控制", "日志", "设置", "说明"),
+            ("控制", "日誌", "設定", "說明"),
             (control, history, settings, help_view),
             strict=True,
         ):
             self.tabs.add(tab, text=title)
-        connection = tk.Frame(control, bg="#f1f4f8")
+        from desk_status import StatusView
+        self.status_tab = tk.Frame(self.tabs, bg=C.BG)
+        self.tabs.add(self.status_tab, text="狀態")
+        self.status_view = StatusView(self.status_tab)
+        from desk_presets import PresetEditor
+        self.preset_tab = tk.Frame(self.tabs, bg=C.BG)
+        self.tabs.add(self.preset_tab, text="救援設置")
+        self.preset_editor = PresetEditor(self, self.preset_tab)
+        connection = tk.Frame(control, bg=C.BG)
         connection.pack(fill="x", padx=17, pady=(10, 0))
         for value, label in (("cdp", "后台 CDP"), ("desktop", "前台窗口")):
             radio = tk.Radiobutton(
@@ -271,10 +269,10 @@ class Desk(ConsoleViews):
                 variable=self.backend,
                 value=value,
                 command=self.switch_mode,
-                bg="#f1f4f8",
-                fg="#1c4364",
-                activebackground="#f1f4f8",
-                selectcolor="white",
+                bg=C.BG,
+                fg=C.INK,
+                activebackground=C.BG,
+                selectcolor=C.SURFACE,
             )
             radio.pack(side="left", padx=(0, 14))
             self.controls.append(radio)
@@ -282,8 +280,10 @@ class Desk(ConsoleViews):
             connection,
             text="打开专用 Chrome",
             command=lambda: self.begin("open"),
-            bg="#234567",
-            fg="white",
+            bg=C.ACCENT_SOFT,
+            fg=C.ACCENT_DARK,
+            activebackground=C.HOVER,
+            activeforeground=C.INK,
             bd=0,
             padx=14,
             pady=4,
@@ -294,31 +294,61 @@ class Desk(ConsoleViews):
             connection,
             text="现在休息",
             command=self.rest,
-            bg="#dce8f2",
-            fg="#1c4364",
+            bg=C.SECONDARY_SOFT,
+            fg=C.INK,
             bd=0,
             padx=11,
             pady=4,
             cursor="hand2",
         )
         self.rest_btn.pack(side="right", padx=8)
-        form = tk.Frame(control, bg="white", padx=16, pady=7)
+        form = tk.Frame(control, bg=C.SURFACE, highlightbackground=C.LINE, highlightthickness=1)
         form.pack(fill="x", padx=16, pady=(8, 8))
         form.columnconfigure(0, weight=1)
-        self.front = tk.Frame(form, bg="white")
-        self.current = tk.Frame(form, bg="white")
+        # Keep the artwork visible, with its own row when space is limited.
+        self.mascot = self.mascot_small = self.mascot_label = None
+        try:
+            from PIL import ImageTk
+            asset = "raid-mascot-dark.png" if self.theme_mode == "dark" else "raid-mascot-ui.png"
+            with Image.open(Path(__file__).resolve().parent / "assets" / asset) as art:
+                art = art.convert("RGBA")
+                large = art.copy()
+                large.thumbnail((138, 198), Image.Resampling.LANCZOS)
+                small = art.copy()
+                small.thumbnail((90, 128), Image.Resampling.LANCZOS)
+                self.mascot = ImageTk.PhotoImage(large, master=root)
+                self.mascot_small = ImageTk.PhotoImage(small, master=root)
+            self.mascot_label = tk.Label(form, image=self.mascot, bg=C.SURFACE, bd=0)
+            self.mascot_label.grid(row=0, column=1, rowspan=2, sticky="se", padx=(8, 0))
+            mascot_layout = ["wide"]
+            def fit_mascot(event):
+                layout = "wide" if event.width >= 735 else "narrow"
+                if layout == mascot_layout[0]:
+                    return
+                mascot_layout[0] = layout
+                if layout == "wide":
+                    self.mascot_label.configure(image=self.mascot)
+                    self.mascot_label.grid(row=0, column=1, rowspan=2, columnspan=1, sticky="se", padx=(8, 0))
+                else:
+                    self.mascot_label.configure(image=self.mascot_small)
+                    self.mascot_label.grid(row=2, column=0, rowspan=1, columnspan=2, sticky="e", pady=(2, 0))
+            form.bind("<Configure>", fit_mascot, add="+")
+        except (OSError, ValueError):
+            pass
+        self.front = tk.Frame(form, bg=C.SURFACE)
+        self.current = tk.Frame(form, bg=C.SURFACE)
         for view in (self.front, self.current):
-            view.grid(row=0, column=0, sticky="ew")
+            view.grid(row=0, column=0, sticky="ew", padx=(16, 0), pady=(7, 0))
             view.columnconfigure(1, weight=1)
 
-        def caption(parent, label, row, col=0, color="#374a61"):
-            tk.Label(parent, text=label, bg="white", fg=color, anchor="w").grid(
+        def caption(parent, label, row, col=0, color=C.INK):
+            tk.Label(parent, text=label, bg=C.SURFACE, fg=color, anchor="w").grid(
                 row=row, column=col, sticky="w", padx=(0, 12), pady=3
             )
 
         def field(parent, row, label):
             caption(parent, label, row)
-            line = tk.Frame(parent, bg="white")
+            line = tk.Frame(parent, bg=C.SURFACE)
             line.grid(row=row, column=1, sticky="w", pady=3)
             return line
 
@@ -330,7 +360,7 @@ class Desk(ConsoleViews):
             self.controls.append(widget)
 
         def hint(parent, label):
-            tk.Label(parent, text=label, fg="#4c6175", bg="white").pack(
+            tk.Label(parent, text=label, fg=C.MUTED, bg=C.SURFACE).pack(
                 side="left", padx=8
             )
 
@@ -340,7 +370,7 @@ class Desk(ConsoleViews):
             "游戏内选好 Finder / 救援検索，助手不切换面板",
             0,
             1,
-            "#08786c",
+            C.ACCENT,
         )
         method = field(self.current, 1, "选房方式")
         for label, enabled in (
@@ -356,12 +386,12 @@ class Desk(ConsoleViews):
             )
             rb.pack(side="left", padx=(0, 12))
             self.controls.append(rb)
-        self.panel_rule = tk.StringVar()
+        self.panel_rule = DisplayVar()
         tk.Label(
             self.current,
             textvariable=self.panel_rule,
-            fg="#08786c",
-            bg="white",
+            fg=C.ACCENT,
+            bg=C.SURFACE,
             anchor="w",
             justify="left",
             wraplength=540,
@@ -387,7 +417,7 @@ class Desk(ConsoleViews):
         self.controls.append(current_cleanup)
 
         caption(self.front, "识别列表", 0)
-        caption(self.front, "按当前画面识别英文大巴或日文七剑", 0, 1, "#08786c")
+        caption(self.front, "按当前画面识别英文大巴或日文七剑", 0, 1, C.ACCENT)
         line = field(self.front, 1, "最低 HP")
         spin(line, self.hp, 0, 100)
         hint(line, "%　仅英文列表使用")
@@ -405,9 +435,9 @@ class Desk(ConsoleViews):
         spin(line, self.idle, 1, 60)
         hint(line, "秒　仅日文七剑使用，需設定 4 和书签「本」")
 
-        shared = tk.Frame(settings, bg="white", padx=16, pady=10)
+        shared = tk.Frame(settings, bg=C.SURFACE, padx=16, pady=10)
         shared.pack(fill="x", padx=16, pady=(10, 3))
-        caption(shared, "计时与等待", 0, color="#08786c")
+        caption(shared, "计时与等待", 0, color=C.ACCENT)
         line = field(shared, 1, "累计运行")
         spin(line, self.minutes, 1, 600)
         hint(line, "分钟后休息 15–45 分钟")
@@ -416,7 +446,7 @@ class Desk(ConsoleViews):
         )
         self.controls.append(self.resume_box)
         self.manual_text = tk.Label(
-            line, text="休息后手动继续", fg="#4c6175", bg="white"
+            line, text="休息后手动继续", fg=C.MUTED, bg=C.SURFACE
         )
         line = field(shared, 2, "三场上限")
         spin(line, self.low, 1, 3600)
@@ -424,7 +454,7 @@ class Desk(ConsoleViews):
         spin(line, self.high, 1, 3600)
         hint(line, "秒后查 Recent，满 3 场每 30 秒复查")
         ttk.Separator(shared).grid(row=3, column=0, columnspan=2, sticky="ew", pady=8)
-        caption(shared, "后台 CDP", 4, color="#08786c")
+        caption(shared, "后台 CDP", 4, color=C.ACCENT)
         line = field(shared, 5, "列表滚动")
         spin(line, self.list_scroll_max, 0, 50)
         hint(line, "次上限，0 只看首屏")
@@ -443,8 +473,8 @@ class Desk(ConsoleViews):
         self.repaint_pending = False
         self.build_history(history)
         self.build_help(help_view)
-        self.cdp_form = tk.Frame(form, bg="white")
-        self.cdp_form.grid(row=1, column=0, sticky="ew")
+        self.cdp_form = tk.Frame(form, bg=C.SURFACE)
+        self.cdp_form.grid(row=1, column=0, sticky="ew", padx=(16, 0), pady=(0, 7))
         line = field(self.cdp_form, 0, "场数上限")
         spin(line, self.maximum, 0, 9999)
         hint(line, "场　0 不限")
@@ -453,81 +483,80 @@ class Desk(ConsoleViews):
         )
         self.cutin_choice.pack(side="left", padx=(8, 0))
         self.controls.append(self.cutin_choice)
-        quick = tk.Frame(control, bg="#f1f4f8")
+        self.preset_editor.build_actions(control)
+        quick = tk.Frame(control, bg=C.BG)
         quick.pack(fill="x", padx=12)
-        actions = tk.Frame(root, bg="#f1f4f8")
+        actions = tk.Frame(root, bg=C.BG)
 
         for index in range(4):
             actions.columnconfigure(index, weight=1, uniform="cols")
             quick.columnconfigure(index, weight=1, uniform="cols")
 
         def button(label, cmd, row, col, color, fg):
-            btn = tk.Button(
-                quick if row == 0 else actions,
-                text=label,
-                command=cmd,
-                pady=6,
-                bd=0,
-                bg=color,
-                fg=fg,
-                activebackground="#bfdce7",
-                cursor="hand2",
-                font=("Microsoft YaHei UI", 10, "bold"),
+            from tkinter import ttk
+            role = {C.ACCENT: "Primary", C.SECONDARY: "Secondary", C.WARNING: "Warning",
+                    C.DANGER: "Danger", C.SECONDARY_SOFT: "Quiet"}[color]
+            btn = ttk.Button(
+                quick if row == 0 else actions, text=label, command=cmd,
+                style=role + ".TButton", cursor="hand2",
             )
             btn.grid(row=0, column=col, sticky="ew", padx=3, pady=2)
             return btn
 
         self.start_buttons = [
-            button("打开截图检查", self.select_file, 0, 0, "#dce8f2", "#1c4364"),
+            button("打开截图检查", self.select_file, 0, 0, C.SECONDARY_SOFT, C.INK),
             button(
                 "只读检查窗口",
                 lambda: self.begin("preview"),
                 0,
                 1,
-                "#dce8f2",
-                "#1c4364",
+                C.SECONDARY_SOFT,
+                C.INK,
             ),
-            button("只计时", lambda: self.begin("timer"), 0, 2, "#dce8f2", "#1c4364"),
-            button("开始参战", self.confirm, 1, 0, "#0a7168", "white"),
+            button("只计时", lambda: self.begin("timer"), 0, 2, C.SECONDARY_SOFT, C.INK),
+            button("开始参战", self.confirm, 1, 0, C.ACCENT, C.WHITE),
             button(
-                "只监测验证", lambda: self.begin("watch"), 0, 3, "#dce8f2", "#1c4364"
+                "只监测验证", lambda: self.begin("watch"), 0, 3, C.SECONDARY_SOFT, C.INK
             ),
         ]
-        self.pause_btn = button("暂停", self.toggle_pause, 1, 1, "#234567", "white")
-        self.safe_btn = button("安全停止", self.safe_stop, 1, 2, "#ffe8bc", "#74440b")
-        button("立即停止  F8", self.stop_now, 1, 3, "#9c394b", "white")
+        self.pause_btn = button("暂停", self.toggle_pause, 1, 1, C.SECONDARY, C.WHITE)
+        self.safe_btn = button("安全停止", self.safe_stop, 1, 2, C.WARNING, C.WARNING_TEXT)
+        button("立即停止  F8", self.stop_now, 1, 3, C.DANGER, C.WHITE)
         self.pause_btn.configure(state="disabled")
         self.safe_btn.configure(state="disabled")
         self.banner = tk.Label(
             root,
             textvariable=self.status,
-            bg="#f1f4f8",
-            fg="#162f4a",
+            bg=C.BG,
+            fg=C.INK,
             wraplength=555,
-            font=("Microsoft YaHei UI", 10, "bold"),
+            font=(FONT_FAMILY, 10, "bold"),
             anchor="w",
             justify="left",
         )
 
-        summary = tk.Frame(control, bg="#f1f4f8")
+        summary = tk.Frame(control, bg=C.BG)
         summary.pack(fill="x", padx=16, pady=(7, 4))
         tk.Label(
             summary,
             text="最近动作",
-            bg="#f1f4f8",
-            fg="#234567",
-            font=("Microsoft YaHei UI", 10, "bold"),
+            bg=C.BG,
+            fg=C.SECONDARY,
+            font=(FONT_FAMILY, 10, "bold"),
         ).pack(side="left")
         tk.Label(
-            summary, textvariable=self.wait_label, bg="#f1f4f8", fg="#08786c"
+            summary, textvariable=self.wait_label, bg=C.BG, fg=C.ACCENT
         ).pack(side="right")
         self.log = tk.Text(
             control,
             wrap="word",
             width=62,
             height=4,
-            bg="white",
-            fg="#344c64",
+            bg=C.SURFACE,
+            fg=C.INK,
+            insertbackground=C.INK,
+            selectbackground=C.ACCENT_SOFT,
+            selectforeground=C.INK,
             padx=11,
             pady=7,
             bd=0,
@@ -540,16 +569,51 @@ class Desk(ConsoleViews):
         tk.Label(
             root,
             text="外部自动操作可能导致账号受限。计时仅统计本工具，不代表服务器在线时间。",
-            fg="#53687f",
-            bg="#f1f4f8",
-            font=("Microsoft YaHei UI", 9),
+            fg=C.MUTED,
+            bg=C.BG,
+            font=(FONT_FAMILY, 9),
             wraplength=565,
         ).pack(side="bottom", pady=(1, 7))
         self.banner.pack(side="bottom", fill="x", padx=19, pady=(6, 3))
         actions.pack(side="bottom", fill="x", padx=16, pady=(3, 0))
         # Pack the flexible notebook last so the global stop button stays visible.
         self.tabs.pack(fill="both", expand=True, padx=4, pady=(5, 0))
+        localize_widgets(root)
         root.after(100, self.tick)
+
+    def toggle_theme(self):
+        from tkinter import ttk
+        from PIL import ImageTk
+        from desk_presets import configure_styles
+        from desk_theme import LIGHT
+
+        old = {name: getattr(C, name) for name in LIGHT}
+        self.theme_mode = "light" if self.theme_mode == "dark" else "dark"
+        set_palette(self.theme_mode)
+        apply_theme(ttk.Style(self.root), (FONT_FAMILY, 11))
+        configure_styles(ttk.Style(self.root))
+        recolor_widgets(self.root, old)
+        self.theme_button.configure(text="亮色模式" if self.theme_mode == "dark" else "暗色模式")
+        for tag, color in (("warn", C.WARNING_TEXT), ("error", C.DANGER_TEXT), ("mark", C.ACCENT_DARK)):
+            self.history.tag_configure(tag, foreground=color)
+        if self.mascot_label:
+            try:
+                asset = "raid-mascot-dark.png" if self.theme_mode == "dark" else "raid-mascot-ui.png"
+                with Image.open(Path(__file__).resolve().parent / "assets" / asset) as art:
+                    large, small = art.convert("RGBA"), art.convert("RGBA")
+                large.thumbnail((138, 198), Image.Resampling.LANCZOS)
+                small.thumbnail((90, 128), Image.Resampling.LANCZOS)
+                self.mascot = ImageTk.PhotoImage(large, master=self.root)
+                self.mascot_small = ImageTk.PhotoImage(small, master=self.root)
+                narrow = int(self.mascot_label.grid_info()["row"]) == 2
+                self.mascot_label.configure(image=self.mascot_small if narrow else self.mascot)
+            except (OSError, ValueError):
+                pass
+        set_titlebar_mode(self.root, self.theme_mode)
+        try:
+            save_mode(self.theme_mode)
+        except OSError as exc:
+            self.status.set(f"外觀設定無法儲存 · {exc}")
 
     def panel_hint(self):
         self.panel_rule.set(
@@ -577,7 +641,7 @@ class Desk(ConsoleViews):
             if cdp
             else "自动识别列表   /   前台窗口"
         )
-        self.start_buttons[3].configure(text="开始当前面板" if cdp else "开始参战")
+        self.start_buttons[3].configure(text=trad("开始当前面板" if cdp else "开始参战"))
         self.chrome_btn.configure(state="normal" if cdp else "disabled")
         self.current_water.configure(
             state="normal" if water.FILE.is_file() else "disabled"
@@ -609,7 +673,7 @@ class Desk(ConsoleViews):
         row = self.runtime.emit(msg, level)
         self.runtime.note_action(row)
         self.log.config(state="normal")
-        self.log.insert("end", log_line(row))
+        self.log.insert("end", trad(log_line(row)))
         if int(self.log.index("end-1c").split(".")[0]) > 20:
             self.log.delete("1.0", "2.0")
         self.log.see("end")
@@ -623,10 +687,10 @@ class Desk(ConsoleViews):
         self.refresh_history()
 
     def toggle_pause(self):
-        if not self.running_cdp or self.runtime.stop_requested or self.alert:
+        if not self.running_cdp or self.preset_running or self.runtime.stop_requested or self.alert:
             return
         paused = self.runtime.set_paused(not self.runtime.paused)
-        self.pause_btn.configure(text="继续" if paused else "暂停")
+        self.pause_btn.configure(text=trad("继续" if paused else "暂停"))
         self.report(
             "已请求暂停，选下一间房前生效" if paused else "已请求继续，复查后选房"
         )
@@ -667,7 +731,8 @@ class Desk(ConsoleViews):
         else:
             phase = "已停止" if rt.finished_at else "就绪"
         self.phase.set(phase)
-        self.phase_badge.configure(bg="#8b3646" if self.alert else "#1d4562")
+        self.phase_badge.configure(bg=C.DANGER_DARK if self.alert else C.SUCCESS,
+                                   fg=C.WHITE if self.alert else C.SUCCESS_TEXT)
         if waiting and self.thread:
             self.wait_label.set(
                 "下次检查  " + mmss(max(0, math.ceil(waiting - time.monotonic())))
@@ -751,7 +816,13 @@ class Desk(ConsoleViews):
             mins = self.minutes.get()
             if not 1 <= mins <= 600:
                 raise ValueError("运行分钟请输入 1 至 600")
-            opts = self.options() if kind in ("join", "file", "preview") else None
+            opts = path if kind == "preset" else (
+                self.options() if kind in ("join", "file", "preview") else None
+            )
+            if kind == "preset":
+                from desk_presets import validate
+                validate(opts)
+                opts = dict(opts, _skip_cutin=self.skip_cutin.get(), _maximum=self.maximum.get())
             if self.backend.get() == "cdp" and kind in ("join", "preview", "watch"):
                 opts = cdp_session.Config(
                     opts,
@@ -771,15 +842,16 @@ class Desk(ConsoleViews):
             self.status.set(str(exc))
             return
         self.alert = False
-        self.banner.configure(bg="#f1f4f8", fg="#162f4a")
+        self.banner.configure(bg=C.BG, fg=C.INK)
         self.auto_run = isinstance(opts, cdp_session.Config) and opts.auto_resume
         self.clock.limit = mins * 60
         self.finished = False
-        self.running_cdp = kind == "join" and isinstance(opts, cdp_session.Config)
+        self.preset_running = kind == "preset"
+        self.running_cdp = self.preset_running or (kind == "join" and isinstance(opts, cdp_session.Config))
         self.runtime.session_start(
-            {"max_battles": opts.maximum if self.running_cdp else 0}
+            {"max_battles": opts.get("_maximum", 0) if kind == "preset" else (opts.maximum if isinstance(opts, cdp_session.Config) else 0), "assist_preset": opts.get("assist_preset") if kind == "preset" else None}
         )
-        self.pause_btn.configure(text="暂停")
+        self.pause_btn.configure(text=trad("暂停"))
         self.thread = threading.Thread(
             target=self.worker, args=(kind, opts, path), daemon=True
         )
@@ -787,8 +859,13 @@ class Desk(ConsoleViews):
         self.thread.start()
 
     def worker(self, kind, options, path):
+        from run_lock import InputLease, InputBusy
         emit = self.bus.put
+        lease = None
         try:
+            if kind == "join":
+                lease = InputLease()
+                lease.__enter__()
             if kind == "open":
                 emit("正在打开独立的游戏窗口…")
                 emit(browser.open_browser(self.stop))
@@ -798,6 +875,29 @@ class Desk(ConsoleViews):
                     options = options.english
                 for line in inspect_file(path, options):
                     emit(line)
+                return
+            if kind == "preset":
+                import gbf_cdp
+                from desk_presets import validate
+                validate({k: v for k, v in options.items() if not k.startswith("_")})
+                values = {k: v for k, v in options.items()
+                          if k == "filter_1" or k.startswith(("raid_", "hp_thresholds_")) or k in ("fallback_list_url", "list_scroll_max")}
+                _, errors, _ = gbf_cdp.apply_config(values, save=False)
+                if errors:
+                    raise ValueError(str(errors))
+                self.clock.start()
+                emit("桌面 CDP · 开始所选流程")
+                reason = gbf_cdp.run_session({
+                    "profile_dir": str(browser.profile_dir()),
+                    "keep_chrome": True,
+                    "assist_preset": options["preset"],
+                    "one_cycle": options["mode"] != "presets",
+                    "one_cycle_loop": options["mode"] == "loop",
+                    "one_cycle_url": options["one_cycle_url"],
+                    "skip_cutin": options["_skip_cutin"],
+                    "max_battles": options["_maximum"],
+                })
+                emit(reason)
                 return
             if kind in ("join", "timer"):
                 self.clock.start()
@@ -817,6 +917,8 @@ class Desk(ConsoleViews):
                 if self.stop.wait(1):
                     raise Unsafe("已停止")
             io = Desktop(self.stop.is_set, self.clock)
+            io.idle_enabled = kind == "join"
+            io.idle_notice = emit
             if kind == "watch":
                 emit("正在监测验证提示 · 仅读取当前游戏窗口 · 按 F8 停止")
                 while not self.stop.is_set():
@@ -835,6 +937,8 @@ class Desk(ConsoleViews):
                     emit(line)
                 return
             run_session(io, options, emit)
+        except InputBusy as e:
+            emit(str(e))
         except VerificationRequired:
             self.stop.set()
             emit(VerificationRequired())
@@ -845,7 +949,9 @@ class Desk(ConsoleViews):
         except Exception as e:  # noqa: BLE001 - stop the worker and keep private page data out of the UI
             emit(f"已停止 · {type(e).__name__}，未重试")
         finally:
-            if kind in ("join", "timer"):
+            if lease is not None:
+                lease.__exit__(None, None, None)
+            if kind in ("join", "timer", "preset"):
                 self.clock.pause()
             emit(None)
 
@@ -860,7 +966,7 @@ class Desk(ConsoleViews):
         for button in (self.pause_btn, self.safe_btn):
             button.configure(
                 state="normal"
-                if on and self.running_cdp and not self.stop.is_set()
+                if on and self.running_cdp and not self.preset_running and not self.stop.is_set()
                 else "disabled"
             )
         for c in self.controls + self.start_buttons:
@@ -898,8 +1004,9 @@ class Desk(ConsoleViews):
                 if self.stop.is_set() and not self.alert:
                     self.status.set("已停止")
                 self.running_cdp = False
+                self.preset_running = False
                 self.runtime.session_finish()
-                self.pause_btn.configure(text="暂停")
+                self.pause_btn.configure(text=trad("暂停"))
                 self.lock(self.clock.left() > 0)
                 if safe and self.notify_popup.get():
                     from tkinter import messagebox
@@ -911,7 +1018,7 @@ class Desk(ConsoleViews):
                 if self.alert:
                     continue
                 self.alert = True
-                self.banner.configure(bg="#941e35", fg="white")
+                self.banner.configure(bg=C.DANGER_DARK, fg=C.WHITE)
                 self.status.set(str(msg))
                 self.append(str(msg))
                 self.root.bell()
@@ -948,6 +1055,8 @@ class Desk(ConsoleViews):
         else:
             self.label.set("累计运行时长")
             self.timing.set(mmss(self.clock.elapsed()))
+        if self.tabs.select() == str(self.status_tab):
+            self.status_view.update(self.runtime.snapshot())
         self.update_summary()
         self.root.after(100, self.tick)
 

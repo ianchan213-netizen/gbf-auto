@@ -218,14 +218,14 @@ class SharedTargetTests(unittest.TestCase):
 
     def test_desktop_build_includes_runtime_assets(self):
         root = Path(__file__).resolve().parents[1]
-        command = (root / "Build-Windows.bat").read_text(encoding="utf-8")
+        command = (root / "packaging" / "build-windows.ps1").read_text(encoding="utf-8")
         for name in (
             "page.js",
             "targets.js",
             "verification.json",
             "verification_form.js",
         ):
-            self.assertIn(f'--add-data "cdp_engine\\{name};cdp_engine"', command)
+            self.assertIn(f"cdp_engine\\{name};cdp_engine", command)
             self.assertTrue((root / "cdp_engine" / name).is_file())
 
     def test_two_turn_templates_are_preserved(self):

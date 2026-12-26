@@ -695,8 +695,10 @@ def main():
     if user32 is None:
         print('Live mode requires Windows.')
         return
+    from run_lock import InputLease
     try:
-        run()
+        with InputLease():
+            run()
     except ManualCheck as e:
         log('停止輸入，請人手檢查', str(e))
 
@@ -962,4 +964,11 @@ def run():
             log('ERR', repr(e)); wait(rnd(0.5, 2.0))
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except RuntimeError as exc:
+        from run_lock import InputBusy
+        if not isinstance(exc, InputBusy):
+            raise
+        print(exc)
+        raise SystemExit(1)

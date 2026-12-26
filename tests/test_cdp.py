@@ -269,7 +269,7 @@ class CDPSessionTests(unittest.TestCase):
         self.assertNotIn('--remote-debugging-port=9222', cdp_strings,
                          '不要用固定 debug port 9222')
 
-        with open(os.path.join(ROOT, 'GBF自動刷本CDP.bat'), 'r', encoding='utf-8') as f:
+        with open(os.path.join(ROOT, 'GBF.bat'), 'r', encoding='utf-8') as f:
             bat = f.read()
         self.assertIn('%~dp0', bat)
         self.assertNotIn('aRSir', bat)
@@ -961,7 +961,7 @@ class OneCycleTests(unittest.TestCase):
              mock.patch.object(g, 'click_viewport') as click_vp, \
              mock.patch.object(g, 'log'):
             self.assertFalse(g.click_one_cycle_full())
-        click_sel.assert_called_once_with(g.CFG['full_attack_sel'], jit=2)
+        click_sel.assert_called_once_with(g.CFG['full_attack_sel'], jit=0)
         click_vp.assert_not_called()
 
     def test_retreat_confirm_js_requires_a_real_withdraw_popup(self):
@@ -1078,7 +1078,7 @@ class OneCycleTests(unittest.TestCase):
             for patcher in reversed(started):
                 patcher.stop()
 
-        self.assertEqual(order, ['nav:about:blank', 'nav:' + g.ONE_CYCLE_URL,
+        self.assertEqual(order, ['nav:' + g.ONE_CYCLE_URL,
                                  'OK', 'FULL', 'TURN2', 'RELOAD2', '撤退', '確認OK',
                                  'NEXT'])
         started_mocks['click_viewport'].assert_called_once_with(
@@ -1275,6 +1275,18 @@ class OneCycleTests(unittest.TestCase):
                 patcher.stop()
         started_mocks['click_viewport'].assert_not_called()
         self.assertIn('撤退確認視窗', reason)
+
+    def test_turn1_without_active_full_taps_attack_only_once(self):
+        first = {"url": "https://game.granbluefantasy.jp/#raid/1",
+                 "turn": "1", "attack": True, "full_active": False}
+        second = dict(first, turn="2")
+        with mock.patch.object(g, "battle_state", side_effect=[first] * 14 + [second]), \
+             mock.patch.object(g.time, "time", side_effect=iter(range(1000))), \
+             mock.patch.object(g, "sleep_i"), mock.patch.object(g, "check_stop"), \
+             mock.patch.object(g, "check_challenge"), mock.patch.object(g, "log"), \
+             mock.patch.object(g, "click_sel", return_value=True) as click:
+            self.assertTrue(g._wait_one_cycle_turn2(timeout=100))
+        click.assert_called_once_with(".btn-attack-start", jit=0)
 
     def test_wait_turn2_accepts_turn2_after_waiting_on_turn1(self):
         states = [
