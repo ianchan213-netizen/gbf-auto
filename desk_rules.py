@@ -46,12 +46,16 @@ def run_rules(kind, options, *, minutes, backend, preset=None):
     if preset is not None:
         if preset["mode"] == "presets":
             n = preset["preset"]
-            rows.append(("救援目標", preset.get(f"raid_{n}") or f"設定 {n}"))
-            rows.append(("人數／HP 門檻", " · ".join(
-                f"{count} 人基準 → {hp}%" for count, hp in preset[f"hp_thresholds_{n}"])))
+            if n == 1 and not preset.get("filter_1"):
+                rows.append(("選房規則", "設定 1 · 取第一張卡，不篩選名稱、人數及 HP"))
+            else:
+                rows.append(("救援目標", preset.get(f"raid_{n}") or f"設定 {n}"))
+                rows.append(("人數／HP 門檻", " · ".join(
+                    f"{count} 人基準 → {hp}%" for count, hp in preset[f"hp_thresholds_{n}"])))
         else:
             rows.append(("流程", "單次撤退" if preset["mode"] == "once" else "循環撤退"))
-        rows.append(("捲動上限", str(preset["list_scroll_max"])))
+        if preset["mode"] == "presets":
+            rows.append(("捲動上限", str(preset["list_scroll_max"])))
     game = getattr(options, "game", options)
     if kind in ("join", "preview") and hasattr(game, "tiered"):
         rows.extend([("選房規則", "依人數分檔檢查 HP" if game.tiered else "首個可確認的未滿房間"),
@@ -75,20 +79,38 @@ def run_rules(kind, options, *, minutes, backend, preset=None):
     return rows
 
 
-def protection_rules(kind, options, *, backend, minutes, preset=None):
+def protection_rules(kind, options, *, backend, minutes, preset=None, cfg=None):
     """Describe protections used by this run; never change their settings."""
     rows = []
-    if kind in ("join", "preset", "preview", "watch"):
-        rows.extend([
-            ("驗證提示", "偵測後停止並提醒，需手動重新啟動"),
-            ("頁面確認", "無法確認遊戲頁面或出現不明提示時停止"),
-        ])
     if kind in ("join", "preset"):
+        rows.append(("靜止刷新", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒 · 畫面變化後重新計時"))
+        if kind == "preset":
+            if cfg is None:
+                from gbf_config import defaults
+                cfg = defaults()
+            rows.append(("等待回合", f"{cfg['battle_turn_wait']:g} 秒"))
+            if (preset or {}).get("mode") in ("once", "loop"):
+                rows.extend([
+                    ("TURN 2 重新整理後", "先等 45 秒 · 未就緒時繼續監測靜止門檻"),
+                    ("回合處理中", "確認指定日文提示後按 OK，最多 1 次"),
+                    ("卡死恢復", "此階段最多刷新 1 次 · 新頁載入後再等 45 秒"),
+                    ("撤退逾時", "選單 30 秒 · 確認視窗 10 秒"),
+                ])
+            else:
+                lo, hi = cfg["max3_rest"]
+                rows.extend([
+                    ("連續異常", f"{cfg['max_consecutive_errors']} 次後停止"),
+                    ("離開遊戲頁", f"連續 {cfg['max_consecutive_offpage']} 次後停止"),
+                    ("重連失敗", f"連續 {cfg['max_consecutive_rebind']} 次後停止"),
+                    ("三場上限等待", f"{lo:g}–{hi:g} 秒"),
+                ])
         rows.append(("時間上限", f"{minutes} 分鐘"))
         limit = (preset or {}).get("_maximum", getattr(options, "maximum", 0))
-        rows.append(("場數上限", str(limit) if limit else "不限"))
-        rows.append(("立即停止", "F8 或立即停止會中止後續工具操作；遊戲 FULL 可能繼續"))
-        rows.append(("靜止刷新門檻", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒，每次狀態變更後重新計時"))
+        if kind == "preset" or backend == "cdp":
+            rows.append(("場數上限", "1" if (preset or {}).get("mode") == "once" else str(limit or "不限")))
+        rows.append(("立即停止", "F8 中止工具操作，遊戲 FULL 可能繼續"))
+    if kind in ("join", "preset", "preview", "watch"):
+        rows.append(("驗證提示", "偵測後停止，需手動處理並重新啟動"))
     game = getattr(options, "game", options)
     bounds = getattr(game, "max3_rest", None)
     if bounds is None and hasattr(game, "japanese"):
@@ -98,7 +120,8 @@ def protection_rules(kind, options, *, backend, minutes, preset=None):
     if kind == "join" and backend == "cdp":
         rows.extend([
             ("入場確認", "點擊前重新核對頁面；入場結果不明時不重送"),
-            ("異常恢復", "可恢復的異常最多嘗試一次，核實完成一場後重設"),
+            ("異常恢復", "最多 1 次，核實完成一場後重設"),
+            ("Recent 滿 3 場", "每 30 秒複查一次"),
             ("安全停止", "下次選房前停止，已送出的入場請求仍需核對"),
         ])
         if hasattr(options, "unclaimed_every"):
@@ -129,7 +152,6 @@ class RulesView:
         self.body = tk.Text(body_frame, height=16, wrap="word", bd=0, padx=14, pady=12,
                             bg=C.SURFACE, fg=C.INK, state="disabled")
         ttk.Label(parent, textvariable=self.phase).pack(anchor="w", padx=16, pady=12)
-        body_frame.pack(fill="both", expand=True, padx=16)
         scrollbar = ttk.Scrollbar(body_frame, orient="vertical", command=self.body.yview)
         scrollbar.pack(side="right", fill="y")
         self.body.configure(yscrollcommand=scrollbar.set)
@@ -137,13 +159,14 @@ class RulesView:
         self.button = ttk.Button(parent, text=trad("模擬驗證碼並停止"), command=simulate, state="disabled")
         self.button.pack(anchor="w", padx=16, pady=(12, 4))
         ttk.Label(parent, text=trad("僅觸發本機停止與提醒，不會修改遊戲頁面。"), wraplength=540).pack(anchor="w", padx=16, pady=(0, 12))
+        body_frame.pack(fill="both", expand=True, padx=16)
         self.last = None
 
     def update(self, snapshot):
         session = snapshot.get("session") or {}
         running = bool(session.get("running"))
         phase = session.get("phase_label") or "閒置"
-        self.phase.set(trad(f"目前階段 · {phase}" if running else "目前未執行"))
+        self.phase.set(trad(f"目前階段 · {phase}" if running else "上次執行設定" if session.get("started_at") else "目前未執行"))
         self.button.configure(state="normal" if running and not session.get("stop_requested") else "disabled")
         rows = (snapshot.get("options") or {}).get("rules") or []
         stats = snapshot.get("stats") or {}
@@ -152,15 +175,21 @@ class RulesView:
         self.wait_line.set(trad(delay))
         self.click_line.set(trad(offset))
         live = [(label, stats[key]) for key, label in (("active_target", "已確認目標"), ("active_action", "戰鬥方式")) if stats.get(key)]
-        content = "\n\n".join(f"{trad(label)}\n{trad(value)}" for label, value in [*live, *rows])
         protections = (snapshot.get("options") or {}).get("protections") or []
-        if protections:
-            content += "\n\n" + trad("防呆保護") + "\n\n" + "\n\n".join(
-                f"{trad(label)}\n{trad(value)}" for label, value in protections)
-        content = content or trad("啟動流程後會顯示本次採用的規則。")
+        keys = {key for key, _ in protections}
+        details = [(k, v) for k, v in [*live, *rows]
+                   if k not in keys and not (k == "運行時間上限" and "時間上限" in keys)]
+        lines = []
+        for title, items in (("防呆保護", protections), ("執行設定", details)):
+            if items:
+                lines.append(title)
+                lines.extend(f"{trad(k)}　{trad(v)}" for k, v in items)
+        content = "\n".join(lines) or "啟動流程後會顯示本次採用的規則。"
         if content != self.last:
             self.body.configure(state="normal")
+            position = self.body.yview()[0]
             self.body.delete("1.0", "end")
             self.body.insert("1.0", content)
+            self.body.yview_moveto(position)
             self.body.configure(state="disabled")
             self.last = content

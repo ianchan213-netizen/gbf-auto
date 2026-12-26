@@ -1316,7 +1316,8 @@ class OneCycleTests(unittest.TestCase):
     def test_reload_turn2_reloads_before_waiting_for_ready_turn2(self):
         order = []
 
-        def ready(timeout, honor_safe_stop=True):
+        def ready(timeout, honor_safe_stop=True, *, handle_processing=False):
+            self.assertTrue(handle_processing)
             order.append(('ready', timeout, honor_safe_stop))
             return {'url': 'https://game.granbluefantasy.jp/#raid/1',
                     'turn': '2', 'ready': True}

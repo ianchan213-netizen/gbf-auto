@@ -6,7 +6,7 @@ Chrome 時就能供桌面版及命令列匯入。
 
 它負責三件事：
 
-1. **日誌匯流**：ring buffer + 訂閱者（SSE 用）＋ 檔案寫入（單一檔案句柄、
+1. **日誌匯流**：ring buffer＋ 檔案寫入（單一檔案句柄、
    大小到上限就輪替）。舊版的 `log()` 每寫一行就 open/close 一次檔案，而且
    檔案會無限長大。
 2. **執行期狀態**：目前階段、統計數字、停止／暫停旗標。UI 只讀這裡。
@@ -77,7 +77,6 @@ class Runtime(object):
 
     def __init__(self):
         self._lock = threading.RLock()
-        self._cond = threading.Condition(self._lock)
         self._file_lock = threading.Lock()
         self._stop_now_event = threading.Event()
 
@@ -215,7 +214,7 @@ class Runtime(object):
             self._file = None
 
     def emit(self, text, level=None, ts=None):
-        """寫一筆日誌：ring buffer + 檔案 + 叫醒所有 SSE 等待者。
+        """寫一筆日誌：ring buffer + 檔案。
 
         回傳寫入的 entry（含 seq）。
         """
@@ -236,11 +235,10 @@ class Runtime(object):
             self._log.append(entry)
             self._oldest_seq = self._log[0]['seq'] if self._log else 0
             self._write_file_locked('%s %s' % (stamp, text))
-            self._cond.notify_all()
         return entry
 
     def log_entries(self, since=0, limit=500, query=None, level=None):
-        """取 ring buffer 裡 seq > since 的日誌（供 REST 與 SSE 用）。"""
+        """取 ring buffer 裡 seq > since 的日誌。"""
         limit = max(1, min(int(limit or 500), 2000))
         with self._lock:
             oldest = self._oldest_seq
@@ -263,7 +261,7 @@ class Runtime(object):
             }
 
     def filter_entries(self, entries, query=None, level=None):
-        """在已取出的 entries 上做搜尋／級別過濾（SSE 補送時也共用）。"""
+        """在已取出的 entries 上做搜尋／級別過濾。"""
         q = (query or '').strip().casefold()
         want = (level or '').strip()
         out = []
@@ -277,35 +275,6 @@ class Runtime(object):
                 continue
             out.append(e)
         return out
-
-    def wait_log(self, since, timeout=1.0):
-        """等新日誌；SSE 連線用。回傳 (entries, reset)。"""
-        deadline = time.monotonic() + max(0.0, timeout)
-        with self._cond:
-            while True:
-                oldest = self._oldest_seq
-                if self._seq > since or (oldest and since < oldest - 1):
-                    break
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    return [], False
-                self._cond.wait(min(left, 0.5))
-            reset = bool(since and oldest and since < oldest - 1)
-            if reset:
-                entries = list(self._log)[-200:]
-            else:
-                entries = [e for e in self._log if e['seq'] > since]
-            return entries, reset
-
-    def wait_state_change(self, timeout=0.5):
-        """等狀態有任何變動（或逾時）。SSE 用它決定要不要提前送 state。"""
-        with self._cond:
-            self._cond.wait(max(0.0, timeout))
-
-    def bump(self):
-        """叫醒所有等待者（狀態變了）。"""
-        with self._lock:
-            self._cond.notify_all()
 
     def log_file_info(self):
         with self._lock:
@@ -337,7 +306,6 @@ class Runtime(object):
             if phase != self.phase:
                 self.phase = phase
                 self.phase_since = time.time()
-                self._cond.notify_all()
             if label:
                 PHASES[phase] = label
 
@@ -351,7 +319,6 @@ class Runtime(object):
                 self.finished_at = time.time()
                 if reason is not None:
                     self.reason = reason
-            self._cond.notify_all()
 
     def session_start(self, options):
         with self._lock:
@@ -367,7 +334,6 @@ class Runtime(object):
             self.running = True
             self.stop_record = None
             self.set_phase('starting')
-            self._cond.notify_all()
 
     def session_finish(self, reason=None, phase='stopped'):
         with self._lock:
@@ -379,7 +345,6 @@ class Runtime(object):
             self.paused = False
             self.phase = phase
             self.phase_since = time.time()
-            self._cond.notify_all()
 
     def request_stop(self, mode='safe'):
         mode = 'now' if str(mode).lower() in ('now', 'force', 'immediate') else 'safe'
@@ -390,14 +355,12 @@ class Runtime(object):
             self.stop_mode = mode
             if mode == 'now':
                 self._stop_now_event.set()
-            self._cond.notify_all()
         return mode
 
     def clear_stop(self):
         with self._lock:
             self.stop_mode = None
             self._stop_now_event.clear()
-            self._cond.notify_all()
 
     @property
     def stop_requested(self):
@@ -414,19 +377,16 @@ class Runtime(object):
             if self.paused and self.running and self.phase not in ('stopping', 'stopped'):
                 self.phase = 'paused'
                 self.phase_since = time.time()
-            self._cond.notify_all()
         return self.paused
 
     def set_options(self, options):
         with self._lock:
             self.options = dict(options or {})
-            self._cond.notify_all()
 
     def stats(self, **kw):
         with self._lock:
             for key, value in kw.items():
                 self._stats[key] = value
-            self._cond.notify_all()
 
     def stats_get(self, key, default=None):
         with self._lock:
@@ -461,7 +421,6 @@ class Runtime(object):
                 self._stats['click_observation'] = {
                     'dx': dx, 'dy': dy, 'radius': radius, 'time': time.time(),
                 }
-                self._cond.notify_all()
 
     def note_action(self, item):
         with self._lock:
@@ -469,54 +428,41 @@ class Runtime(object):
             trail.append(item)
             self._stats['trail'] = trail[-20:]
             self._stats['last_action'] = item
-            self._cond.notify_all()
 
     def set_error(self, text):
         with self._lock:
             self._stats['last_error'] = {'time': time.strftime('%H:%M:%S'), 'text': str(text)}
-            self._cond.notify_all()
 
     def begin_rest(self, total, until=None):
         with self._lock:
             self._stats['rest_total'] = float(total)
             self._stats['rest_until'] = until if until is not None else time.time() + float(total)
             self._stats['rest_remaining'] = float(total)
-            self._cond.notify_all()
 
     def tick_rest(self, remaining):
         with self._lock:
             self._stats['rest_remaining'] = None if remaining is None else float(remaining)
-            self._cond.notify_all()
 
     def end_rest(self):
         with self._lock:
             for key in ('rest_remaining', 'rest_total', 'rest_until'):
                 self._stats[key] = None
-            self._cond.notify_all()
 
     def set_chrome(self, **kw):
         with self._lock:
-            changed = False
-            for k, v in kw.items():
-                if k in self.chrome and self.chrome[k] != v:
-                    self.chrome[k] = v
-                    changed = True
-            # 只在真的變了才叫醒等待者：is_gbf_page() 每次點擊都會呼叫這裡，
-            # 不能讓它每一輪都觸發一次 SSE 狀態推送。
-            if changed:
-                self._cond.notify_all()
+            for key, value in kw.items():
+                if key in self.chrome:
+                    self.chrome[key] = value
 
     def set_stop_record(self, record):
         with self._lock:
             self.stop_record = record
-            self._cond.notify_all()
 
     def config_changed(self, rev, path=None, dirty=False):
         with self._lock:
             self.config_rev = rev
             self.config_path = path
             self.config_dirty = dirty
-            self._cond.notify_all()
 
     # ------------------------------------------------------------------
     # 等待

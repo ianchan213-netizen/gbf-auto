@@ -67,10 +67,10 @@ def read_settings(path, existing, *, allow_web=False):
         return validate(data.get("values")), "桌面设置"
     if not allow_web:
         raise ValueError("本地设置格式不匹配")
-    # Legacy Web UI exports may be flat or wrapped in values.
+    # Legacy JSON exports may be flat or wrapped in values.
     source = data.get("values", data)
     if not isinstance(source, dict):
-        raise TypeError("Web UI 配置格式不匹配")
+        raise TypeError("旧版 JSON 配置格式不匹配")
     change = {k: source[k] for k in SHARED if k in source}
     count = len(change)
     if "max3_rest" in source:
@@ -87,8 +87,8 @@ def read_settings(path, existing, *, allow_web=False):
         change.update(low=int(pair[0]), high=int(pair[1]))
         count += 1
     if not count:
-        raise ValueError("未找到兼容的 Web UI 选项")
-    return validate(existing | change), f"Web UI 的 {count} 项兼容设置"
+        raise ValueError("未找到兼容的 旧版 JSON 选项")
+    return validate(existing | change), f"旧版 JSON 的 {count} 项兼容设置"
 
 
 def write_settings(path, values):
@@ -127,7 +127,7 @@ class ConsoleViews:
             elif action in ("open", "load"):
                 if action == "open":
                     src = filedialog.askopenfilename(
-                        title=trad("导入桌面或 Web UI 设置"), filetypes=[("JSON", "*.json")]
+                        title=trad("导入桌面或 旧版 JSON 设置"), filetypes=[("JSON", "*.json")]
                     )
                     if not src:
                         return
@@ -205,7 +205,7 @@ class ConsoleViews:
             self.controls.append(btn)
         for line in (
             "保存后自动载入。导入和恢复默认只改当前设置，点击保存才会写入本机。",
-            "可从网页导入三场等待、列表滚动、结算间隔、结算上限和停止提醒。",
+            "可从旧版 JSON 导入三场等待、列表滚动、结算间隔、结算上限和停止提醒。",
         ):
             tk.Label(
                 parent,

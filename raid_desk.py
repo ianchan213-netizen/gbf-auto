@@ -921,6 +921,12 @@ class Desk(ConsoleViews):
                 _, errors, _ = gbf_cdp.apply_config(values, save=False)
                 if errors:
                     raise ValueError(str(errors))
+                from desk_rules import protection_rules
+                display = self.runtime.snapshot()["options"]
+                display["protections"] = protection_rules(
+                    kind, options, backend="cdp", minutes=self.clock.limit // 60,
+                    preset=options, cfg=gbf_cdp.CFG)
+                self.runtime.set_options(display)
                 self.clock.start()
                 emit("桌面 CDP · 开始所选流程")
                 reason = gbf_cdp.run_session({
@@ -1002,7 +1008,7 @@ class Desk(ConsoleViews):
         for button in (self.pause_btn, self.safe_btn):
             button.configure(
                 state="normal"
-                if on and self.running_cdp and not self.preset_running and not self.stop.is_set()
+                if on and self.running_cdp and (button is self.safe_btn or not self.preset_running) and not self.stop.is_set()
                 else "disabled"
             )
         for c in self.controls + self.start_buttons:
@@ -1020,6 +1026,13 @@ class Desk(ConsoleViews):
             else "normal"
         )
 
+    def check_preset_limit(self):
+        if (self.preset_running and self.thread and self.runtime.running
+                and not self.stop.is_set() and not self.runtime.stop_requested
+                and self.clock.due()):
+            self.safe_stop()
+            self.append("已達運行時間上限，等待本輪結束後休息")
+
     def tick(self):
         if (
             os.name == "nt"
@@ -1027,6 +1040,7 @@ class Desk(ConsoleViews):
             and ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8001
         ):
             self.stop_now()
+        self.check_preset_limit()
         while not self.bus.empty():
             msg = self.bus.get_nowait()
             if msg is None:
@@ -1040,8 +1054,12 @@ class Desk(ConsoleViews):
                 if self.stop.is_set() and not self.alert:
                     self.status.set("已停止")
                 self.running_cdp = False
+                if self.preset_running and self.clock.elapsed() >= self.clock.limit and self.clock.until is None:
+                    self.clock.rest()
+                    self.finished = False
                 self.preset_running = False
-                self.runtime.session_finish()
+                if self.runtime.running:
+                    self.runtime.session_finish()
                 self.pause_btn.configure(text=trad("暂停"))
                 self.lock(self.clock.left() > 0)
                 if safe and self.notify_popup.get():

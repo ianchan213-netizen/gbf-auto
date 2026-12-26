@@ -13,6 +13,25 @@ from raid_vision import VerificationRequired
 
 
 class DeskRulesTests(unittest.TestCase):
+    def test_protection_values_by_mode(self):
+        def rows(mode):
+            return dict(protection_rules("preset", {}, backend="cdp", minutes=45,
+                                         preset={"mode": mode}))
+        self.assertIn("45 秒", rows("loop")["TURN 2 重新整理後"])
+        self.assertIn("1 次", rows("loop")["卡死恢復"])
+        self.assertNotIn("連續異常", rows("loop"))
+        self.assertIn("8 次", rows("presets")["連續異常"])
+        self.assertIn("60–100", rows("presets")["靜止刷新"])
+
+    def test_preset_limit_requests_safe_stop(self):
+        from unittest.mock import Mock
+        desk = Mock(preset_running=True, runtime=Runtime())
+        desk.runtime.session_start({})
+        desk.stop.is_set.return_value = False
+        desk.clock.due.return_value = True
+        Desk.check_preset_limit(desk)
+        desk.safe_stop.assert_called_once()
+
     def test_idle_sample_display_and_reset(self):
         clock = [10.0]
         observations = []

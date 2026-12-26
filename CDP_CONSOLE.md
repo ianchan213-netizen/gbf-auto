@@ -92,9 +92,9 @@ Specify this using --user-data-dir.
 ```
 
 就算你明示 `--user-data-dir` 指向預設路徑都一樣拒絕。所以 CDP 版一定要用
-**獨立 profile 資料夾**：`gbf-cdp/chrome-profile/`（已經設定好，登入狀態也都 copy 過去了）。
+**獨立 profile 資料夾**：`gbf-cdp/chrome-profile/`。
 
-- **不用重新登入**：`chrome-profile/` 已經有 cookie，日後照樣使用
+- 首次使用需要手動登入
 - 如果登入過期，腳本會停下來並叫你手動在那個 Chrome 視窗登入一次
   （偵測到「ログインするアカウントを選択してください」／「ゲーム初期設定」就會 `return`）
 - 你原本的 Chrome（預設 profile）可以照開，兩個 profile 不會相撞
@@ -324,33 +324,9 @@ CDP 回應時每 0.05 秒檢查一次取消事件；收到「立即停止」後�
 | `--check` | 沒有 debug Chrome 時會**順手開一個**再關掉 | 只查，不開（`chrome_targets()`） |
 | 結束狀態 | 只有一個 `stopped` | `stopped`／`error` 分開，並留下 `reason` 給 UI |
 
-### R3-3. 設定檔與線上編輯
+### 設定檔
 
-設定的預設值現在住在 `gbf_config.py`（**唯一真相來源**），命令列版與 UI 共用同一份：
-
-- `config.json`（不納入 git）只存**與預設不同**的欄位，方便手動編輯或砍掉重來
-- 每個欄位都有 `group`／`label`／`help`／型別／範圍 → UI 的設定頁是 **schema 驅動**的，
-  以後加新選項只要在 `gbf_config.py` 補一筆，前端完全不用改
-- 驗證失敗會回 `{fields: {欄位: 訊息}}`，UI 標在對應欄位旁；**壞掉的 `config.json`
-  只會讓那個欄位回到預設值並在日誌警告**，不會讓程式起不來
-- 寫檔用 `os.replace()`（先寫 `.tmp` 再換），不會寫到一半就壞掉
-- 設定的版本號只有一個來源 `RT.config_rev`（同時用來讓 `PROBE_JS` 快取失效）——
-  之前一度有兩個版本號，測試立刻抓到它們會不同步
-
-### R3-4. 「別人下載來用」的三個坑（實測後補的）
-
-自己用沒問題，不等於別人下載也能用。實際模擬「全新 profile、沒有書籤、人在首頁」之後
-抓到三個坑，都補掉了：
-
-| 坑 | 以前的結果 | 現在 |
-|---|---|---|
-| 沒有書籤「本」、啟動時也不在列表頁 → `LIST_URL` 是 `None` | **無限空轉**：每 4 秒重複「不是列表 → 沒有列表 URL，無法返回」，永遠不會前進；而且 UI 根本沒有地方可以補 | 依序找：`--list-url`／列表 URL 欄位 → 書籤「本」→ 啟動那頁 → **後備列表網址**（預設 `#quest/assist`）；UI 的啟動選項也多了「列表 URL」欄位 |
-| 全新 profile 沒有登入狀態，停在登入畫面 | 程式有停手，但 UI 的結束原因只寫「正常結束」，看不出是在等人 | 結束原因＝「**需要手動登入一次**…」、階段＝`needs_login`（`NeedsLogin` 例外，不會被當成錯誤重試 8 次） |
-| 打的不是該救援設定設定的 Raid 名稱 → 一張候選都找不到 | 一直刷新，沒有明顯原因 | 每一輪印出「設定的 Raid 名稱（救援設定 N）＝…」與「**實際看到的名稱：…**」，連續 3／10／30 輪再加一句叫你去改對應設定；`view` 那行也帶上名稱了 |
-
-執行前請先安裝 requirements.txt 中的依賴。
-
-測試：`FreshUserTests` 10 項（離線，包含「模擬全新使用者不會再空轉」）。
+命令列從 gbf_config.py 取得預設值，可用 --config 指定 JSON 設定檔。首次使用專用 Chrome 時請自行登入。
 
 ## 長動畫跳過（**預設開啟**，`--no-skip-cutin` 可關）
 
@@ -412,7 +388,7 @@ full-auto 的自動召喚／技能有時動畫很長。偵測到 cut-in 就會 `
 | `cdp.py` | 共用 CDP 介面、Chrome 探測／啟動、書籤讀取 |
 | `cdp_engine/` | 共用傳輸、規則、按鈕檢查及控制台 TURN 樣本。啟動時請保留整個資料夾。 |
 | `gbf_runtime.py` | 執行期狀態匯流排：日誌 ring buffer／訂閱、階段與統計、可中斷的等待、log 輪替 |
-| `gbf_config.py` | 設定的唯一真相來源：預設值、schema（UI 設定頁靠它渲染）、驗證、`config.json` 讀寫 |
+| `gbf_config.py` | 設定的唯一真相來源：預設值、schema、驗證、`config.json` 讀寫 |
 | `cdp_engine/ref_turn1.png` | TURN 標籤模板（後備用；主流程已改用 DOM 讀回合） |
 | `chrome-profile/` | 獨立 Chrome profile（登入狀態；不納入 git） |
 | `GBF.bat cdp` | 入口（命令列版） |
@@ -425,23 +401,12 @@ full-auto 的自動召喚／技能有時動畫很長。偵測到 cut-in 就會 `
 ## 測試
 
 ```bat
-python -m unittest discover -s tests -v    :: 離線，172 項（117 + 55）
+python -m unittest discover -s tests -v    :: 離線測試
 python tests/live_selftest.py              :: 真 Chrome，headless（26 項）
 python tests/live_selftest.py --headed     :: 真 Chrome，真窗（放到螢幕外）
 python tests/live_probe.py                 :: 真 Chrome，驗 PROBE_JS、R1 誘餌與救援設定切換（38 項）
 python tests/live_one_cycle.py             :: 真 Chrome，用本地假頁面跑完整單次＋兩輪循環流程（含 TURN 2 reload、確認彈窗與 Next，15 項）
 ```
-
-SSE 顯示已連線、後端 `RT.emit()` 的日誌即時出現在日誌頁、後端數字（場數／回合／輪詢
-次數／Chrome port）即時反映到前端、閒置與執行中的按鈕 disable 狀態都對、設定頁渲染出
-全部 47 個欄位（含「進階」折疊區）、休息倒數以 `mm:ss` 顯示、未知階段照樣顯示不爆、
-「列表 URL」欄位填錯會在前端擋下、填對會跟著 `POST /api/start` 送出去，
-救援設定下拉預設為 1，選 3 時也會跟著啟動請求送出。
-控制頁選項也會寫入 `localStorage`，重新整理後救援設定 4、列表 URL、勾選項與最多場數
-都成功還原。
-「執行一輪」與「循環執行」按鈕在閒置時可按、執行中會停用，按下會單獨
-`POST /api/one_cycle`，分別送出 `loop=false`／`loop=true` 與自訂目標網址
-（不把控制頁的持久化選項混進去）；重新整理後自訂網址也會還原。
 
 `live_one_cycle` 實測 **15/15** 全過：用真 headless Chrome 和 CDP 滑鼠事件，在本地假
 GBF 頁面依序點擊サポーター OK → FULL → 等畫面轉到 TURN 2 → reload 停 FULL AUTO →

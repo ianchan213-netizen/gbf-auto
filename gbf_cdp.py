@@ -40,7 +40,7 @@ import cdp
 import gbf_config
 import gbf_runtime
 from cdp_engine import policy
-from cdp_engine.idle import IdleWatch
+from cdp_engine.idle import IdleWatch, IDLE_MAX_SECONDS, fingerprint
 from cdp_engine.targets import INTERACTABLE_JS
 from cdp_engine.verification import (CHALLENGE_MARK_SELS, FORM_JS, challenge_signals,
                                      prompt_present, verification_tones)
@@ -678,7 +678,7 @@ def turn_number(state=None):
         return None
 
 
-def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False):
+def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False, *, handle_processing=False):
     """等戰鬥畫面出現 FULL 按鈕（＝可以輸入指令），順便取得回合數。
 
     一次 probe 就同時拿到回合／ready／驗證跡象，不再每輪多打一次 innerText。
@@ -687,14 +687,72 @@ def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False):
     deadline = time.time() + timeout
     interval = CFG['poll_min']
     set_phase('wait_ready')
+    dismissed = refreshed = extended = False
+    raid = None
+    if handle_processing:
+        idle = _IDLE_WATCH
+        idle.reset()
+        hard_end = deadline + IDLE_MAX_SECONDS + CFG['poll_max']
     while True:
         check_stop()                     # 被要求立即停止就不要再等了
         if honor_safe_stop and stop_requested():   # 安全停止：不要在這個時候才進新的一場
             log('收到停止要求 -> 不再等戰鬥畫面')
             return None
-        st = battle_state()
-        check_challenge(st)              # 驗證頁要立刻停，不能當成「還沒 ready」空轉
-        if turn_number(st) is not None and (
+        st = _battle_state_raw() if handle_processing else battle_state()
+        check_challenge(st)
+        if handle_processing:
+            url = st.get('url') or ''
+            if st.get('result') or not re.fullmatch(r'https://game[.]granbluefantasy[.]jp/#raid(?:_multi)?/[0-9]+', url):
+                return None
+            if raid and raid != url:
+                return None
+            raid = url
+            st['text'] = read_text()
+            if st.get('dialog'):
+                point = _processing_ok(url)
+                if not point:
+                    log('！單次流程：無法確認回合處理提示，停止')
+                    return None
+                if not dismissed:
+                    dismissed = click_viewport(
+                        point['x'], point['y'], jit=0, label='turn processing OK',
+                        guard=lambda x, y: (x, y) == (point['x'], point['y']) and _processing_ok(url) == point)
+                    if not dismissed:
+                        return None
+                    log('單次流程：上一回合處理中，已按一次 OK，重新確認戰鬥畫面')
+                    idle.reset()
+            if not st.get('dialog') and st.get('ready') and (turn_number(st) or 0) >= 2:
+                return st
+            if not refreshed and not stop_requested() and not RT.paused:
+                if idle.due(st):
+                    fresh = _battle_state_raw()
+                    check_challenge(fresh)
+                    fresh['text'] = read_text()
+                    if (fresh.get('url') != raid or fresh.get('result') or
+                            fresh.get('dialog') and not _processing_ok(raid)):
+                        return None
+                    if fingerprint(fresh) != fingerprint(st):
+                        continue
+                    before = document_token()
+                    if before is None or stop_requested() or RT.paused:
+                        return None
+                    check_live_challenge()
+                    check_stop()
+                    reload('單次流程：回合畫面靜止達門檻，防呆刷新一次')
+                    refreshed = True
+                    if not wait_new_document(before, timeout):
+                        return None
+                    deadline = time.time() + timeout
+                    continue
+                if time.time() >= deadline and idle.since is not None:
+                    if not extended:
+                        log('單次流程：尚未恢復 TURN 2，繼續監測靜止狀態（本次門檻 %.1f 秒）' % idle.limit)
+                        extended = True
+                    remaining = idle.limit - (idle.now() - idle.since)
+                    deadline = min(hard_end, time.time() + max(0, remaining) + CFG['poll_max'])
+            else:
+                idle.reset()
+        elif not st.get('dialog') and turn_number(st) is not None and (
             st.get('ready') or (allow_attack and st.get('attack')
             and not st.get('dialog') and not st.get('cutin')
             and re.search(r'#raid(?:_multi)?/', st.get('url') or ''))
@@ -791,7 +849,7 @@ def mouse_move(tx, ty):
     _MOUSE[0], _MOUSE[1] = tx, ty
 
 
-def click_viewport(tx, ty, jit=4, label=None):
+def click_viewport(tx, ty, jit=4, label=None, *, guard=None):
     """viewport CSS 座標 click 一下。不需要 foreground，不會搶你的游標。"""
     check_stop()          # 已經被要求立即停止 -> 不要再送出任何輸入
     if not is_gbf_page():
@@ -812,6 +870,10 @@ def click_viewport(tx, ty, jit=4, label=None):
     check_stop()
     # hover 期間也可能彈出驗證；mousePressed 之前再檢查一次，擋住下一個遊戲動作。
     check_live_challenge()
+    if guard is not None:
+        if not guard(tx, ty):
+            return False
+        check_stop()
     _dispatch('mousePressed', tx, ty, 1, 'left', 1)
     sleep_i(rnd(0.03, 0.08))
     _dispatch('mouseReleased', tx, ty, 0, 'left', 1)
@@ -2422,6 +2484,30 @@ def _wait_one_cycle_turn2(timeout=None):
         interval = min(interval * CFG['poll_growth'], CFG['poll_max'])
 
 
+def _processing_ok(url):
+    if not re.fullmatch(r'https://game\.granbluefantasy\.jp/#raid(?:_multi)?/[0-9]+', url):
+        return None
+    return evaluate(r"""
+    (() => {
+      if (location.href !== __URL__) return null;
+      const hits = [];
+      for (const ok of document.querySelectorAll(__OK__)) {
+        const r = ok.getBoundingClientRect();
+        const x = Math.round(r.left+r.width/2), y = Math.round(r.top+r.height/2);
+        const hit = document.elementFromPoint(x,y);
+        if (!hit || !ok.contains(hit)) continue;
+        const popup = ok.closest('.pop-show,.prt-popup,.pop-usual,[role="dialog"]');
+        if (!popup || !/^ターン処理待機直前のターンを処理中です[。.]?(?:OK)?$/i.test(
+            popup.innerText.replace(/\s/g, ''))) continue;
+        if ([...popup.querySelectorAll('.btn-usual-cancel,button,a,[role="button"]')]
+            .some(el => el.getClientRects().length && !ok.contains(el) && !el.contains(ok))) continue;
+        hits.push({x,y,epoch:performance.timeOrigin});
+      }
+      return hits.length === 1 ? hits[0] : null;
+    })()
+    """.replace('__URL__', _jstr(url)).replace('__OK__', _jstr(CFG['ok_sel'])))
+
+
 def _reload_one_cycle_turn2(timeout=45.0):
     """到 TURN 2 後 reload 停掉 FULL AUTO，再等回到可操作的 TURN >= 2 戰鬥畫面。"""
     check_stop()
@@ -2430,7 +2516,10 @@ def _reload_one_cycle_turn2(timeout=45.0):
     if before is not None and not wait_new_document(before, timeout):
         log('！單次流程：reload 後等不到新的 document')
         return None
-    st = wait_battle_ready(timeout, honor_safe_stop=False)
+    try:
+        st = wait_battle_ready(timeout, honor_safe_stop=False, handle_processing=True)
+    finally:
+        _IDLE_WATCH.reset()
     if not st:
         log('！單次流程：reload 後等不到可操作的戰鬥畫面')
         return None
@@ -2698,6 +2787,8 @@ def run_one_cycle(url=None, loop=False):
     while True:
         check_stop()
         if rounds == 0:
+            if stop_requested():
+                return '使用者安全停止'
             result = _run_one_cycle_round(target)
         else:
             if stop_requested():
@@ -2716,7 +2807,7 @@ def run_one_cycle(url=None, loop=False):
             if not loop or (MAX_BATTLES and rounds >= MAX_BATTLES):
                 return result
             continue
-        if rounds > 0 and result in entry_failures:
+        if rounds > 0 and result in entry_failures and not stop_requested():
             log('單次流程：進場尚未觸發（%s）-> 再開結果連結重試' % result)
             if not _open_one_cycle_result_once():
                 return '單次流程中止：無法開啟結果連結'
@@ -2829,7 +2920,7 @@ def run_session(opts=None, *, initialized=False):
     _IDLE_WATCH.reset()
     _IDLE_SAMPLE = 0.0
     _IDLE_ENABLED = not o['dry']
-    # The web console can start multiple consecutive sessions in the same process.
+    # Raid Desk can start multiple consecutive sessions in the same process.
     LIST_URL = o['list_url']
     TARGET_ID = None
     PORT = None
