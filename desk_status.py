@@ -51,6 +51,9 @@ def status_values(snapshot):
         action(t.get("last_action")),
         " ".join(str(error.get(k) or "") for k in ("time", "text")).strip() if isinstance(error, dict) else str(error or "—"),
         elapsed,
+        f'{t.get("total_battles", 0)} 場',
+        duration(t.get('total_run_seconds', 0)) + (
+            ' · ' + t['history_error'] if t.get('history_error') else ''),
     ]
 
 
@@ -58,7 +61,7 @@ class StatusView:
     def __init__(self, parent):
         parent.columnconfigure(tuple(range(4)), weight=1, uniform="status")
         tk.Label(parent, text="執行狀態", bg=C.BG, fg=C.INK, font=(FONT_FAMILY, 15, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", padx=16, pady=(16, 8))
-        labels = ("階段", "救援設定", "執行狀態", "已打場數 / 上限", "目前回合", "目前候選卡", "本場掃描卡片", "上一場輪詢 / innerText", "上一場長動畫跳過", "休息倒數", "連續異常 / 離開 GBF 分頁", "最近動作", "最近錯誤", "執行時間")
+        labels = ("階段", "救援設定", "執行狀態", "本次場數 / 上限", "目前回合", "目前候選卡", "本場掃描卡片", "上一場輪詢 / innerText", "上一場長動畫跳過", "休息倒數", "連續異常 / 離開 GBF 分頁", "最近動作", "最近錯誤", "本次執行時間", "累計場數（跨次保存）", "累計運行時間（不含暫停與休息）")
         self.values = []
         for i, label in enumerate(labels):
             row, col = (1 + i // 4, i % 4) if i < 11 else (4 + i - 11, 0)

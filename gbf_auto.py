@@ -692,6 +692,15 @@ def find_candidate_on_list(hwnd, txt, max_scrolls=None):
     return first_normal
 
 
+def record_battle():
+    desk = _desk.get()
+    if desk is not None:
+        desk.battle_completed()
+    else:
+        from gbf_runtime import RT
+        RT.battle_completed()
+
+
 def main():
     if user32 is None:
         print('Live mode requires Windows.')
@@ -699,7 +708,12 @@ def main():
     from run_lock import InputLease
     try:
         with InputLease():
-            run()
+            from gbf_runtime import RT
+            RT.session_start({'dry': '--dry' in sys.argv})
+            try:
+                run()
+            finally:
+                RT.session_finish()
     except ManualCheck as e:
         log('停止輸入，請人手檢查', str(e))
 
@@ -878,6 +892,7 @@ def run():
                 log('全局規則 · 入場 30% 機率刷新一次')
                 press_f5(hwnd)
             done = False
+            counted = False
             unknown_streak = 0
             for k in range(200):
                 # 等 reload 完成：sim >= 0.85（1.0=TURN1, 0.915=TURN2），最多約 6 秒
@@ -897,12 +912,18 @@ def run():
                     if dismiss_max3_dialog(hwnd, txt):
                         done = True; break
                     if 'バトルに勝利' in txt:
+                        if not counted:
+                            record_battle()
+                            counted = True
                         log('victory dialog -> OK'); click(hwnd, *CFG['victory_ok']); wait(rnd(2.0, 3.0)); unknown_streak = 0; continue
                     if '獲得経験値' in txt:
                         log('exp dialog -> OK'); click(hwnd, *CFG['exp_ok']); wait(rnd(2.0, 3.0)); unknown_streak = 0; continue
                     if 'ミッション達成' in txt:
                         log('mission dialog -> 閉じる'); click(hwnd, *CFG['mission_close']); wait(rnd(2.0, 3.0)); unknown_streak = 0; continue
                     if ('救援依頼一覧へ' in txt) or ('QUEST RESULT' in txt):
+                        if not counted:
+                            record_battle()
+                            counted = True
                         log('quest result -> 救援依頼一覧へ (UIA click)')
                         if not input_allowed(hwnd):
                             return
@@ -928,6 +949,9 @@ def run():
                 if refresh_rule.pending:
                     continue
                 if sim < CFG['turn_ready_sim']:
+                    if not counted:
+                        record_battle()
+                        counted = True
                     log('TURN changed -> bookmark 本')
                     return_to_list(hwnd)
                     done = True; break
