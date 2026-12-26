@@ -91,7 +91,7 @@ def handle_limit(page, bounds, emit):
         ("三场上限 · 已确认一次" if dismissed else "三场上限 · 未重复确认")
         + f"，等待 {delay} 秒后复查"
     )
-    page.sleep(delay)
+    page.capacity_wait(delay)
     current = page.state(allow_limit=True)
     if has_limit(current):
         if (current["url"], current["epoch"]) != (first["url"], first["epoch"]):

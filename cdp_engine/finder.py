@@ -79,13 +79,17 @@ def preview(state, emit, pbhl):
     )
 
 
-def select(page, emit, *, pbhl, on_dialog=None, panel=None, tiered=True):
-    """Look through at most eight scrolls. Revisit the first eligible row if needed."""
+def select(
+    page, emit, *, pbhl, on_dialog=None, panel=None, tiered=True, max_scrolls=None
+):
+    """Bound the scroll depth and revisit the first eligible row if needed."""
+    if max_scrolls is None:
+        max_scrolls = legacy.CFG["list_scroll_max"]
     page.state("top")
     page.sleep(0.3)
     fallback = None
     seen = set()
-    for step in range(legacy.CFG["list_scroll_max"] + 1):
+    for step in range(max_scrolls + 1):
         state = page.state("panel" if panel else "list")
         if loading(state):
             if panel:
@@ -112,7 +116,7 @@ def select(page, emit, *, pbhl, on_dialog=None, panel=None, tiered=True):
                 return choose(page, row, pbhl, emit, tiered, panel, tiered)
             if fallback is None:
                 fallback = step, row
-        if not state["more"] or step == legacy.CFG["list_scroll_max"]:
+        if not state["more"] or step == max_scrolls:
             break
         page.state("next")
         page.sleep(0.4)

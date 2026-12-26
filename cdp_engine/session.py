@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from gbf_runtime import Runtime
 from raid_session import Options, Stalled, is_finder, run_session
 from raid_vision import Unsafe, party_check, scan
 from siete_session import SieteOptions
@@ -20,7 +21,15 @@ from .limits import (
     has_limit,
     return_to_assist,
 )
-from .page import ASSIST, Page, SupporterProblem, loading, supporter
+from .page import (
+    ASSIST,
+    CancelSelection,
+    Page,
+    SafeStop,
+    SupporterProblem,
+    loading,
+    supporter,
+)
 
 
 @dataclass(frozen=True)
@@ -33,8 +42,13 @@ class Config:
     water_pbhl: bool = False
     tiered_pbhl: bool = False
     auto_resume: bool = False
+    unclaimed_every: int = 2
+    unclaimed_max: int = 20
+    runtime: Runtime | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
+        if not 0 <= self.unclaimed_every <= 50 or not 1 <= self.unclaimed_max <= 200:
+            raise ValueError("结算间隔需为 0–50 场，单次上限需为 1–200 件")
         if self.tiered_pbhl and (
             not isinstance(self.game, Options)
             or self.game.profile.get("reference") != "pbhl"
@@ -105,6 +119,8 @@ class Controller:
     def complete(self):
         self.page.pending_entry = False
         self.count += 1
+        if self.config.runtime:
+            self.config.runtime.stats(battles_done=self.count)
         self.recovered = False
         limit = self.config.maximum
         self.emit(f"已核实 {self.count} 场" + (f" / {limit}" if limit else ""))
@@ -123,6 +139,8 @@ class Controller:
         dynamic = isinstance(cfg.game, panel.Current)
         if dynamic:
             script = siete.CurrentFinder(self.page, cfg, self.emit)
+            self.page.runtime = cfg.runtime
+            self.page.control_notice = self.emit
             if cfg.auto_resume:
                 self.page.break_notice = self.emit
         elif isinstance(cfg.game, SieteOptions):
@@ -149,6 +167,7 @@ class Controller:
                 if script is not None:
                     if dynamic:
                         script.prepare()
+                        self.page.at_list()
                         if cfg.auto_resume:
                             self.page.scheduled_break()
                             # Never act on the pre-break snapshot or reset the
@@ -168,7 +187,11 @@ class Controller:
                         if self.complete():
                             return
                         script.back()
-                        cleanup_due = cfg.cleanup and self.count % 2 == 0
+                        cleanup_due = (
+                            cfg.cleanup
+                            and cfg.unclaimed_every > 0
+                            and self.count % cfg.unclaimed_every == 0
+                        )
                 else:
                     run_session(
                         self.page,
@@ -180,6 +203,8 @@ class Controller:
                         **english,
                     )
                     return
+            except CancelSelection:
+                continue
             except RoomFull as exc:
                 try:
                     handle_full(self.page, exc.state, self.emit)
@@ -281,4 +306,7 @@ def work(kind, config, emit, stop, clock, inspect_image):
                 for line in inspect_image(page.frame(), config.game, text):
                     log(line)
             return
-        Controller(page, config, log).run()
+        try:
+            Controller(page, config, log).run()
+        except SafeStop as exc:
+            log(str(exc))

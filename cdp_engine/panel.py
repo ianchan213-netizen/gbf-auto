@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from raid_session import is_finder, Stalled
+from raid_session import Stalled, is_finder
 from raid_vision import Unsafe
 
 from . import finder, policy
@@ -16,8 +16,11 @@ class Current:
     tiered: bool = True
     water: bool = False
     max3_rest: tuple[int, int] = (175, 200)
+    list_scroll_max: int = 8
 
     def __post_init__(self):
+        if not 0 <= self.list_scroll_max <= 50:
+            raise ValueError("列表滚动次数需为 0–50")
         lo, hi = self.max3_rest
         if not 1 <= lo <= hi <= 3600:
             raise ValueError("三场上限等待时间需为 1–3600 秒，最小值不能大于最大值")
@@ -177,6 +180,7 @@ def search(page, target, opts, emit, on_dialog):
                 on_dialog=on_dialog,
                 panel=target,
                 tiered=opts.tiered,
+                max_scrolls=opts.list_scroll_max,
             )
     emit("房间列表没有更新，跳过旧卡，稍后重新检查")
     page.sleep(1)

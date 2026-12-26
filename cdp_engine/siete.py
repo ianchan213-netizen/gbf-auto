@@ -136,7 +136,7 @@ class Siete:
     def cleanup(self):
         """An explicit option. Only select entries on the exact pending results URL."""
         self.emit("正在查看未确认战斗")
-        for _ in range(20):
+        for _ in range(self.opts.unclaimed_max):
             self.page.navigate(PENDING)
             self.page.sleep(2.5)
             state = self.page.state()

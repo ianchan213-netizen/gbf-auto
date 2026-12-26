@@ -239,7 +239,7 @@ def wait_for_space(page, emit):
             _stable(page, "finder")
             return
         emit(f"Recent · {summary}，{POLL} 秒后重新检查")
-        page.sleep(POLL)
+        page.capacity_wait(POLL)
         page.scheduled_break()
         current = _stable(page, "recent")
         if current["epoch"] != state["epoch"]:

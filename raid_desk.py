@@ -9,6 +9,7 @@ import os
 import queue
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,14 +17,15 @@ from PIL import Image
 
 from cdp_engine import (
     browser,
-    panel as finder_panel,
-    session as cdp_session,
-    water,
     notice,
+    water,
 )
-
+from cdp_engine import panel as finder_panel
+from cdp_engine import session as cdp_session
 from cdp_engine.verification import alert_async
-from raid_session import BreakClock, Options, run_session, is_finder, safe_text
+from desk_console import ConsoleViews, log_line
+from gbf_runtime import Runtime
+from raid_session import BreakClock, Options, is_finder, run_session, safe_text
 from raid_vision import (
     TEAM_FILE,
     Unsafe,
@@ -35,7 +37,7 @@ from raid_vision import (
     party_check,
     scan,
 )
-from siete_session import SieteOptions, SieteSession, WINDOW
+from siete_session import WINDOW, SieteOptions, SieteSession
 from windows_local import Desktop, dpi_aware
 
 
@@ -134,19 +136,28 @@ def mmss(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
-class Desk:
+class Desk(ConsoleViews):
     def __init__(self, root):
         import tkinter as tk
         from tkinter import ttk
 
         self.root = root
-        root.title("GBF   /   救援助手   ·   当前面板版 4")
+        root.title("GBF   /   救援助手   ·   当前面板版 5")
         root.configure(bg="#f1f4f8")
         root.resizable(True, True)
-        root.minsize(600, 665)
+        root.minsize(630, 635)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.bus = queue.Queue()
-        self.stop = threading.Event()
+        self.runtime = Runtime()
+        self.stop = self.runtime.stop_event
+        self.running_cdp = False
+        self.phase = tk.StringVar(value="就绪")
+        self.metric = tk.StringVar(value="已核实 0 场")
+        self.wait_label = tk.StringVar(value="等待开始")
+        self.notify_popup = tk.BooleanVar(value=False)
+        self.list_scroll_max = tk.IntVar(value=8)
+        self.unclaimed_every = tk.IntVar(value=2)
+        self.unclaimed_max = tk.IntVar(value=20)
         self.thread = None
         self.clock = BreakClock()
         self.finished = False
@@ -173,6 +184,7 @@ class Desk:
         self.high = tk.IntVar(value=defaults.max3_rest[1])
         self.subtitle = tk.StringVar()
         self.alert = False
+        self.defaults = self.values()
         font = ("Microsoft YaHei UI", 10)
         root.option_add("*Font", font)
         style = ttk.Style()
@@ -181,6 +193,25 @@ class Desk:
         style.configure("TSpinbox", padding=4, fieldbackground="#ffffff")
         style.configure("TCheckbutton", background="#ffffff", font=font)
         style.map("TCheckbutton", background=[("active", "#edf6fb")])
+        style.configure("Panel.TCheckbutton", background="#f1f4f8")
+        style.configure("TRadiobutton", background="white", font=font)
+        style.configure("TButton", font=font, padding=(6, 5), foreground="#203f60")
+        style.configure(
+            "TNotebook", background="#f1f4f8", borderwidth=0, tabmargins=(0, 0, 0, 0)
+        )
+        style.configure(
+            "TNotebook.Tab",
+            padding=(19, 6),
+            background="#e2eaf3",
+            foreground="#48637d",
+            font=("Microsoft YaHei UI", 10, "bold"),
+        )
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", "#ffffff")],
+            padding=[("selected", (19, 6))],
+            foreground=[("selected", "#08786c")],
+        )
         header = tk.Frame(root, bg="#122745", padx=22, pady=10)
         header.pack(fill="x")
         tk.Label(
@@ -197,18 +228,41 @@ class Desk:
             fg="#abcede",
         ).grid(row=1, column=0, sticky="w")
         header.columnconfigure(0, weight=1)
+        self.phase_badge = tk.Label(
+            header,
+            textvariable=self.phase,
+            bg="#1d4562",
+            fg="#96f2de",
+            padx=10,
+            pady=2,
+            font=("Microsoft YaHei UI", 10, "bold"),
+        )
+        self.phase_badge.grid(row=0, column=1, padx=12)
+        tk.Label(header, textvariable=self.metric, bg="#122745", fg="#deecf7").grid(
+            row=1, column=1, padx=12
+        )
         tk.Label(
             header,
             textvariable=self.timing,
             bg="#122745",
             fg="#76dbc7",
             font=("Consolas", 18, "bold"),
-        ).grid(row=0, column=1, sticky="e")
+        ).grid(row=0, column=2, sticky="e")
         tk.Label(header, textvariable=self.label, bg="#122745", fg="#abcede").grid(
-            row=1, column=1, sticky="e"
+            row=1, column=2, sticky="e"
         )
         self.controls = []
-        connection = tk.Frame(root, bg="#f1f4f8")
+        self.tabs = ttk.Notebook(root)
+        control, history, settings, help_view = [
+            tk.Frame(self.tabs, bg="#f1f4f8") for _ in range(4)
+        ]
+        for title, tab in zip(
+            ("控制", "日志", "设置", "说明"),
+            (control, history, settings, help_view),
+            strict=True,
+        ):
+            self.tabs.add(tab, text=title)
+        connection = tk.Frame(control, bg="#f1f4f8")
         connection.pack(fill="x", padx=17, pady=(10, 0))
         for value, label in (("cdp", "后台 CDP"), ("desktop", "前台窗口")):
             radio = tk.Radiobutton(
@@ -236,7 +290,19 @@ class Desk:
             cursor="hand2",
         )
         self.chrome_btn.pack(side="right")
-        form = tk.Frame(root, bg="white", padx=16, pady=9)
+        self.rest_btn = tk.Button(
+            connection,
+            text="现在休息",
+            command=self.rest,
+            bg="#dce8f2",
+            fg="#1c4364",
+            bd=0,
+            padx=11,
+            pady=4,
+            cursor="hand2",
+        )
+        self.rest_btn.pack(side="right", padx=8)
+        form = tk.Frame(control, bg="white", padx=16, pady=7)
         form.pack(fill="x", padx=16, pady=(8, 8))
         form.columnconfigure(0, weight=1)
         self.front = tk.Frame(form, bg="white")
@@ -312,14 +378,9 @@ class Desk:
         )
         self.current_water.grid(row=4, column=0, columnspan=2, sticky="w", pady=2)
         self.controls.append(self.current_water)
-        line = field(self.current, 5, "三场上限")
-        spin(line, self.low, 1, 3600)
-        hint(line, "至")
-        spin(line, self.high, 1, 3600)
-        hint(line, "秒后查 Recent，满 3 场每 30 秒复查")
         current_cleanup = ttk.Checkbutton(
             self.current,
-            text="开始前及每两场检查未确认战斗并打开结算",
+            text="开始前检查未确认战斗，按设置的间隔打开结算",
             variable=self.cleanup,
         )
         current_cleanup.grid(row=6, column=0, columnspan=2, sticky="w", pady=2)
@@ -343,16 +404,11 @@ class Desk:
         line = field(self.front, 5, "FULL 等待")
         spin(line, self.idle, 1, 60)
         hint(line, "秒　仅日文七剑使用，需設定 4 和书签「本」")
-        line = field(self.front, 6, "三场上限")
-        spin(line, self.low, 1, 3600)
-        hint(line, "至")
-        spin(line, self.high, 1, 3600)
-        hint(line, "秒　前台保留原等待方式")
 
-        ttk.Separator(form).grid(row=1, column=0, sticky="ew", pady=(7, 4))
-        shared = tk.Frame(form, bg="white")
-        shared.grid(row=2, column=0, sticky="ew")
-        line = field(shared, 0, "累计运行")
+        shared = tk.Frame(settings, bg="white", padx=16, pady=10)
+        shared.pack(fill="x", padx=16, pady=(10, 3))
+        caption(shared, "计时与等待", 0, color="#08786c")
+        line = field(shared, 1, "累计运行")
         spin(line, self.minutes, 1, 600)
         hint(line, "分钟后休息 15–45 分钟")
         self.resume_box = ttk.Checkbutton(
@@ -362,8 +418,33 @@ class Desk:
         self.manual_text = tk.Label(
             line, text="休息后手动继续", fg="#4c6175", bg="white"
         )
-        self.cdp_form = tk.Frame(shared, bg="white")
-        self.cdp_form.grid(row=1, column=0, columnspan=2, sticky="ew")
+        line = field(shared, 2, "三场上限")
+        spin(line, self.low, 1, 3600)
+        hint(line, "至")
+        spin(line, self.high, 1, 3600)
+        hint(line, "秒后查 Recent，满 3 场每 30 秒复查")
+        ttk.Separator(shared).grid(row=3, column=0, columnspan=2, sticky="ew", pady=8)
+        caption(shared, "后台 CDP", 4, color="#08786c")
+        line = field(shared, 5, "列表滚动")
+        spin(line, self.list_scroll_max, 0, 50)
+        hint(line, "次上限，0 只看首屏")
+        line = field(shared, 6, "结算间隔")
+        spin(line, self.unclaimed_every, 0, 50)
+        hint(line, "场，0 仅启动时检查，需在控制页勾选")
+        line = field(shared, 7, "结算上限")
+        spin(line, self.unclaimed_max, 1, 200)
+        hint(line, "件 / 次")
+        notify = ttk.Checkbutton(
+            shared, text="安全停止后弹窗提醒", variable=self.notify_popup
+        )
+        notify.grid(row=8, column=0, columnspan=2, sticky="w", pady=4)
+        self.controls.append(notify)
+        self.build_settings_buttons(settings)
+        self.repaint_pending = False
+        self.build_history(history)
+        self.build_help(help_view)
+        self.cdp_form = tk.Frame(form, bg="white")
+        self.cdp_form.grid(row=1, column=0, sticky="ew")
         line = field(self.cdp_form, 0, "场数上限")
         spin(line, self.maximum, 0, 9999)
         hint(line, "场　0 不限")
@@ -372,15 +453,17 @@ class Desk:
         )
         self.cutin_choice.pack(side="left", padx=(8, 0))
         self.controls.append(self.cutin_choice)
+        quick = tk.Frame(control, bg="#f1f4f8")
+        quick.pack(fill="x", padx=12)
         actions = tk.Frame(root, bg="#f1f4f8")
-        actions.pack(fill="x", padx=16)
 
-        for index in range(12):
+        for index in range(4):
             actions.columnconfigure(index, weight=1, uniform="cols")
+            quick.columnconfigure(index, weight=1, uniform="cols")
 
         def button(label, cmd, row, col, color, fg):
             btn = tk.Button(
-                actions,
+                quick if row == 0 else actions,
                 text=label,
                 command=cmd,
                 pady=6,
@@ -391,10 +474,7 @@ class Desk:
                 cursor="hand2",
                 font=("Microsoft YaHei UI", 10, "bold"),
             )
-            span = 3 if row == 0 else 4
-            btn.grid(
-                row=row, column=col * span, columnspan=span, sticky="ew", padx=3, pady=3
-            )
+            btn.grid(row=0, column=col, sticky="ew", padx=3, pady=2)
             return btn
 
         self.start_buttons = [
@@ -413,8 +493,11 @@ class Desk:
                 "只监测验证", lambda: self.begin("watch"), 0, 3, "#dce8f2", "#1c4364"
             ),
         ]
-        self.rest_btn = button("现在休息", self.rest, 1, 1, "#234567", "white")
-        button("停止  F8", self.stop.set, 1, 2, "#9c394b", "white")
+        self.pause_btn = button("暂停", self.toggle_pause, 1, 1, "#234567", "white")
+        self.safe_btn = button("安全停止", self.safe_stop, 1, 2, "#ffe8bc", "#74440b")
+        button("立即停止  F8", self.stop_now, 1, 3, "#9c394b", "white")
+        self.pause_btn.configure(state="disabled")
+        self.safe_btn.configure(state="disabled")
         self.banner = tk.Label(
             root,
             textvariable=self.status,
@@ -425,12 +508,24 @@ class Desk:
             anchor="w",
             justify="left",
         )
-        self.banner.pack(fill="x", padx=19, pady=(8, 4))
+
+        summary = tk.Frame(control, bg="#f1f4f8")
+        summary.pack(fill="x", padx=16, pady=(7, 4))
+        tk.Label(
+            summary,
+            text="最近动作",
+            bg="#f1f4f8",
+            fg="#234567",
+            font=("Microsoft YaHei UI", 10, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            summary, textvariable=self.wait_label, bg="#f1f4f8", fg="#08786c"
+        ).pack(side="right")
         self.log = tk.Text(
-            root,
+            control,
             wrap="word",
             width=62,
-            height=5,
+            height=4,
             bg="white",
             fg="#344c64",
             padx=11,
@@ -440,7 +535,8 @@ class Desk:
         )
         self.log.pack(fill="both", expand=True, padx=17, pady=(0, 4))
         self.switch_mode()
-        self.append("验证提示会停止并响铃。按 F8 或「现在休息」将取消自动继续。")
+        self.append("出现验证时会停止并响铃。F8 或手动休息可取消自动继续。", "info")
+        self.settings_action("load")
         tk.Label(
             root,
             text="外部自动操作可能导致账号受限。计时仅统计本工具，不代表服务器在线时间。",
@@ -448,12 +544,16 @@ class Desk:
             bg="#f1f4f8",
             font=("Microsoft YaHei UI", 9),
             wraplength=565,
-        ).pack(pady=(1, 10))
+        ).pack(side="bottom", pady=(1, 7))
+        self.banner.pack(side="bottom", fill="x", padx=19, pady=(6, 3))
+        actions.pack(side="bottom", fill="x", padx=16, pady=(3, 0))
+        # Pack the flexible notebook last so the global stop button stays visible.
+        self.tabs.pack(fill="both", expand=True, padx=4, pady=(5, 0))
         root.after(100, self.tick)
 
     def panel_hint(self):
         self.panel_rule.set(
-            "优先 1 人且 HP ≥ 90%  ·  1–2 人 ≥ 50%，3–4 人 ≥ 70%，5 人起 ≥ 90%"
+            "优先 1 人 HP ≥ 90%  ·  1–2 人 ≥ 50%    3–4 人 ≥ 70%    5 人起 ≥ 90%"
             if self.follow_tiers.get()
             else "取刷新后首个可确认的未满房间，不设置 HP 门槛"
         )
@@ -489,13 +589,95 @@ class Desk:
                 else "前台仅识别英文大巴或日文七剑，切换窗口会停止"
             )
 
-    def append(self, msg):
+    def append(self, msg, level=None):
+        if not level:
+            if msg.startswith("已停止") or "需要手动验证" in msg:
+                level = "error"
+            elif any(
+                k in msg
+                for k in (
+                    "满员",
+                    "房间已满",
+                    "三场上限",
+                    "未读清",
+                    "取消",
+                    "超时",
+                    "未更改",
+                )
+            ):
+                level = "warn"
+        row = self.runtime.emit(msg, level)
+        self.runtime.note_action(row)
         self.log.config(state="normal")
-        self.log.insert("end", msg + "\n")
-        if int(self.log.index("end-1c").split(".")[0]) > 100:
-            self.log.delete("1.0", "10.0")
+        self.log.insert("end", log_line(row))
+        if int(self.log.index("end-1c").split(".")[0]) > 20:
+            self.log.delete("1.0", "2.0")
         self.log.see("end")
         self.log.config(state="disabled")
+        if self.tabs.index("current") == 1 and not self.repaint_pending:
+            self.repaint_pending = True
+            self.root.after_idle(self.redraw_logs)
+
+    def redraw_logs(self):
+        self.repaint_pending = False
+        self.refresh_history()
+
+    def toggle_pause(self):
+        if not self.running_cdp or self.runtime.stop_requested or self.alert:
+            return
+        paused = self.runtime.set_paused(not self.runtime.paused)
+        self.pause_btn.configure(text="继续" if paused else "暂停")
+        self.report(
+            "已请求暂停，选下一间房前生效" if paused else "已请求继续，复查后选房"
+        )
+
+    def safe_stop(self):
+        if self.running_cdp and not self.stop.is_set():
+            self.runtime.request_stop("safe")
+            self.pause_btn.configure(state="disabled")
+            self.safe_btn.configure(state="disabled")
+            self.report("已请求安全停止，处理完当前房间后停止")
+
+    def stop_now(self):
+        if self.thread:
+            self.runtime.request_stop("now")
+
+    def update_summary(self):
+        rt = self.runtime
+        limit = rt.stats_get("max_battles", 0)
+        self.metric.set(
+            "已核实 "
+            + str(rt.stats_get("battles_done", 0))
+            + (f" / {limit}" if limit else "")
+            + " 场"
+        )
+        waiting = rt.stats_get("wait_until")
+        if self.alert:
+            phase = "需验证"
+        elif self.thread and rt.stop_requested:
+            phase = "停止中"
+        elif self.clock.left() > 0:
+            phase = "休息中"
+        elif rt.stats_get("pause_ack") and self.thread:
+            phase = "已暂停"
+        elif self.thread and rt.paused:
+            phase = "待暂停"
+        elif self.thread:
+            phase = "等待中" if waiting else "运行中"
+        else:
+            phase = "已停止" if rt.finished_at else "就绪"
+        self.phase.set(phase)
+        self.phase_badge.configure(bg="#8b3646" if self.alert else "#1d4562")
+        if waiting and self.thread:
+            self.wait_label.set(
+                "下次检查  " + mmss(max(0, math.ceil(waiting - time.monotonic())))
+            )
+        else:
+            self.wait_label.set(
+                f"每 {self.clock.limit // 60} 分钟休息"
+                if self.thread
+                else "详细记录见「日志」"
+            )
 
     def select_file(self):
         from tkinter import filedialog
@@ -516,7 +698,7 @@ class Desk:
                 "沿用当前队伍并开启 FULL。三场上限后等待并检查 Recent。",
                 "Joined 满 3 场时每 30 秒复查，少于 3 场才回 Finder。",
             ]
-            if self.water_profile.get():
+            if self.water_profile.get() and water.FILE.is_file():
                 lines.append("仅英文大巴核对水队 Set A，并检查 READY 与召唤。")
             if self.skip_cutin.get():
                 lines.append("普通 FULL 识别到帕西瓦尔三技动画后刷新一次。")
@@ -545,6 +727,7 @@ class Desk:
                 tiered=self.follow_tiers.get(),
                 water=self.water_profile.get() and water.FILE.is_file(),
                 max3_rest=bounds,
+                list_scroll_max=self.list_scroll_max.get(),
             )
         hp = self.hp.get()
         if not 0 <= hp <= 100:
@@ -576,6 +759,9 @@ class Desk:
                     auto_resume=kind == "join" and self.auto_resume.get(),
                     skip_cutin=self.skip_cutin.get(),
                     cleanup=self.cleanup.get(),
+                    unclaimed_every=self.unclaimed_every.get(),
+                    unclaimed_max=self.unclaimed_max.get(),
+                    runtime=self.runtime if kind == "join" else None,
                     maximum=self.maximum.get() if kind == "join" else 0,
                 )
         except (TclError, OverflowError):
@@ -589,7 +775,11 @@ class Desk:
         self.auto_run = isinstance(opts, cdp_session.Config) and opts.auto_resume
         self.clock.limit = mins * 60
         self.finished = False
-        self.stop.clear()
+        self.running_cdp = kind == "join" and isinstance(opts, cdp_session.Config)
+        self.runtime.session_start(
+            {"max_battles": opts.maximum if self.running_cdp else 0}
+        )
+        self.pause_btn.configure(text="暂停")
         self.thread = threading.Thread(
             target=self.worker, args=(kind, opts, path), daemon=True
         )
@@ -667,6 +857,12 @@ class Desk:
         self.append(f"本次休息 {self.clock.last_minutes} 分钟。保留浏览器。")
 
     def lock(self, on):
+        for button in (self.pause_btn, self.safe_btn):
+            button.configure(
+                state="normal"
+                if on and self.running_cdp and not self.stop.is_set()
+                else "disabled"
+            )
         for c in self.controls + self.start_buttons:
             c.configure(state="disabled" if on else "normal")
         self.chrome_btn.configure(
@@ -688,15 +884,27 @@ class Desk:
             and self.thread
             and ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8001
         ):
-            self.stop.set()
+            self.stop_now()
         while not self.bus.empty():
             msg = self.bus.get_nowait()
             if msg is None:
                 self.thread = None
                 self.auto_run = False
-                self.lock(self.clock.left() > 0)
+                safe = (
+                    self.runtime.stop_mode == "safe"
+                    and not self.stop.is_set()
+                    and not self.alert
+                )
                 if self.stop.is_set() and not self.alert:
                     self.status.set("已停止")
+                self.running_cdp = False
+                self.runtime.session_finish()
+                self.pause_btn.configure(text="暂停")
+                self.lock(self.clock.left() > 0)
+                if safe and self.notify_popup.get():
+                    from tkinter import messagebox
+
+                    messagebox.showinfo("救援助手", self.status.get(), parent=self.root)
                 continue
             if isinstance(msg, VerificationRequired):
                 self.stop.set()
@@ -711,7 +919,7 @@ class Desk:
                 continue
             if self.alert:
                 continue
-            self.status.set(msg if len(msg) <= 70 else "正在分析救援列表")
+            self.status.set(msg if len(msg) <= 70 else msg[:62] + "… 详见日志")
             if "秒后检查" not in msg:
                 self.append(msg)
         if self.clock.until is not None:
@@ -740,6 +948,7 @@ class Desk:
         else:
             self.label.set("累计运行时长")
             self.timing.set(mmss(self.clock.elapsed()))
+        self.update_summary()
         self.root.after(100, self.tick)
 
     def close(self):

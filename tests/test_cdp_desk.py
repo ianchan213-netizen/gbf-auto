@@ -609,6 +609,7 @@ class RaidFlowTests(unittest.TestCase):
         ui.follow_tiers.get.return_value = True
         ui.water_profile.get.return_value = False
         ui.low.get.return_value = 175
+        ui.list_scroll_max.get.return_value = 8
         ui.high.get.return_value = 200
         self.assertEqual(Desk.options(ui), session.panel.Current())
         ui.idle.get.assert_not_called()

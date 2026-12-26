@@ -75,6 +75,14 @@ class TargetChanged(Stalled):
     """The old target is no longer actionable. Never click its old position."""
 
 
+class CancelSelection(Unsafe):
+    """Discard an uncommitted selection when a list-boundary request arrives."""
+
+
+class SafeStop(Unsafe):
+    """No new selection is pending, so the worker can finish."""
+
+
 class SupporterProblem(Stalled):
     def __init__(self, state):
         super().__init__("选人页提示已结束或资源不足")
@@ -134,6 +142,8 @@ class Page:
         self.reload_epoch = None
         self.pending_entry = False
         self.break_notice = None
+        self.runtime = None
+        self.control_notice = None
 
     def check(self):
         # Timed automatic breaks happen only at a list boundary. A manual
@@ -145,7 +155,45 @@ class Page:
         if self.tab.closed:
             raise Unsafe("与专用 Chrome 的连接已断开")
 
+    def at_list(self):
+        """A pause is acknowledged only between rooms, never mid-confirmation."""
+        rt = self.runtime
+        if rt is None or self.pending_entry:
+            return
+        self.check()
+        if rt.stop_requested:
+            raise SafeStop("已安全停止，未再选房")
+        if not rt.paused:
+            return
+        self.clock.pause()
+        rt.stats(pause_ack=True)
+        self.control_notice("已暂停 · 继续时重新核对列表")
+        try:
+            while rt.paused:
+                self.check()
+                if rt.stop_requested:
+                    raise SafeStop("已安全停止，未再选房")
+                self.stop.wait(0.15)
+        finally:
+            rt.stats(pause_ack=False)
+        self.check()
+        if rt.stop_requested:
+            raise SafeStop("已安全停止，未再选房")
+        self.clock.start()
+        self.control_notice("继续 · 重新检查列表")
+
+    def capacity_wait(self, seconds):
+        if self.runtime is None:
+            self.sleep(seconds)
+            return
+        self.runtime.stats(wait_until=time.monotonic() + seconds)
+        try:
+            self.sleep(seconds, capacity=True)
+        finally:
+            self.runtime.stats(wait_until=None)
+
     def scheduled_break(self):
+        self.at_list()
         if self.break_notice is None or not self.clock.due():
             return
         self.check()
@@ -156,6 +204,8 @@ class Page:
             f"定时休息 {self.clock.last_minutes} 分钟 · 结束后复查当前列表"
         )
         while self.clock.left() > 0:
+            if self.runtime and self.runtime.stop_requested:
+                raise SafeStop("定时恢复已取消")
             if self.stop.wait(min(0.25, self.clock.left())) or self.tab.closed:
                 raise Unsafe("已取消定时恢复")
         if self.stop.is_set() or self.tab.closed:
@@ -163,13 +213,16 @@ class Page:
         self.clock.start()
         self.check()
         self.break_notice("休息结束 · 正在重新核对游戏页面")
+        self.at_list()
 
-    def sleep(self, seconds):
+    def sleep(self, seconds, *, capacity=False):
         start = time.monotonic()
         deadline = start + seconds
         next_check = start + 10
         while True:
             self.check()
+            if capacity:
+                self.at_list()
             now = time.monotonic()
             if now >= deadline:
                 return
@@ -440,6 +493,12 @@ class Page:
             for k in ("recentRows", "recentTab", "finderTab", "busy")
         ):
             raise Unsafe("点击前 Recent 列表已变化，已取消")
+        if (
+            recheck_row
+            and self.runtime
+            and (self.runtime.paused or self.runtime.stop_requested)
+        ):
+            raise CancelSelection("已取消本次选房")
         self._send_click(point, guard, confirm_entry=confirm_entry)
 
     def _send_click(self, point, state, *, confirm_entry=False):
