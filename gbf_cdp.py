@@ -2490,7 +2490,7 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
     deadline = time.time() + timeout
     started = time.time()
     interval = CFG['poll_min']
-    attack_sent = False
+    can_fallback_attack = True
     battle_url = None
     log('單次流程：等待 TURN 2；FULL 未啟動時最多補按一次攻擊')
     while True:
@@ -2516,6 +2516,9 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             return False
         now = time.time()
         if refresh_rule and not st.get('dialog') and refresh_rule.due():
+            # TURN 1 and attack controls may briefly reappear during reload.
+            # FULL was already requested; do not send a manual attack from them.
+            can_fallback_attack = False
             before = document_token()
             reload('全局規則 · TURN 1 FULL 後 10–15 秒刷新一次')
             if before is not None and not wait_new_document(before, 20.0):
@@ -2526,7 +2529,7 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             if turn_number(fresh) == 1 and not click_one_cycle_full():
                 return False
             continue
-        if (not attack_sent and now - started >= 7
+        if (can_fallback_attack and now - started >= 7
                 and t == 1 and st.get('attack') and not st.get('full_active')
                 and not st.get('dialog') and not st.get('cutin', '').strip()):
             # A visible FULL button alone does not prove the battle started.
@@ -2535,11 +2538,11 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             if (fresh.get('url') == url and turn_number(fresh) == 1
                     and fresh.get('attack') and not fresh.get('full_active')
                     and not fresh.get('dialog') and not fresh.get('cutin', '').strip()):
-                attack_sent = True
-                if not click_sel('.btn-attack-start', jit=0):
-                    log('！單次流程：攻擊鍵已不可點，停止')
-                    return False
-                log('單次流程：FULL 未推進回合，已補按一次攻擊')
+                can_fallback_attack = False
+                if click_sel('.btn-attack-start', jit=0):
+                    log('單次流程：FULL 未推進回合，已補按一次攻擊')
+                else:
+                    log('單次流程：攻擊鍵已不可點，繼續確認回合，不重按')
         if now >= deadline:
             log('！單次流程：等了 %.0f 秒仍未到 TURN 2 -> 停止' % timeout)
             return False

@@ -70,6 +70,27 @@ class ProcessingTests(unittest.TestCase):
         self.click.assert_called_once()
         self.reload.assert_called_once()
 
+    def test_full_refresh_ignores_transient_attack_control(self):
+        first = dict(url=URL, ready=True, turn="1", attack=True, full_active=False)
+        second = dict(first, turn="2")
+        rule = g.BattleRefresh(now=lambda: self.t)
+        rule.deadline = 5
+        with patch.object(g, "battle_state", side_effect=lambda: first if self.t < 12 else second), \
+             patch.object(g, "_wait_one_cycle_battle", return_value=first), \
+             patch.object(g, "click_one_cycle_full", return_value=True), \
+             patch.object(g, "click_sel", return_value=False) as attack:
+            self.assertTrue(g._wait_one_cycle_turn2(timeout=25, refresh_rule=rule))
+        self.reload.assert_called_once()
+        attack.assert_not_called()
+
+    def test_disappearing_attack_control_does_not_end_wait(self):
+        first = dict(url=URL, ready=True, turn="1", attack=True, full_active=False)
+        second = dict(first, turn="2")
+        with patch.object(g, "battle_state", side_effect=lambda: first if self.t < 12 else second), \
+             patch.object(g, "click_sel", return_value=False) as attack:
+            self.assertTrue(g._wait_one_cycle_turn2(timeout=25))
+        attack.assert_called_once_with(".btn-attack-start", jit=0)
+
     def test_unknown_popup(self):
         self.dialog = True
         self.point.return_value = None
