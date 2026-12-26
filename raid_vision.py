@@ -189,8 +189,12 @@ def normalize(im, kind="list"):
             if not rows or any(y - x < 93 for x, y in pairwise(rows)):
                 continue
         else:
+            # Antialiasing and the Main/Sub labels can interrupt one cyan edge
+            # for a row or two. Count that edge only once, not as two panels.
             edges = [
-                a for a, b in runs(m[:, 23:440].mean(1) > 0.87) if 1 <= b - a <= 14
+                a
+                for a, b in runs(m[:, 23:440].mean(1) > 0.87, gap=3)
+                if 1 <= b - a <= 14
             ]
             rows = [a for a in edges if any(abs(b - a - 214) <= 4 for b in edges)]
             if len(rows) != 1:
@@ -269,17 +273,62 @@ class PartyNotReady(Unsafe):
     """The party panel or one of its two controls has not rendered yet."""
 
 
+def _button_shift(img, ref, y, radius):
+    """Find both controls on one line. Never shift the team comparison boxes."""
+    best = (float("inf"), 0)
+    for dy in range(-radius, radius + 1):
+        if y + dy + OK[1] < 0 or y + dy + OK[3] > img.height:
+            continue
+        ok = distance(crop(img, OK, y + dy), ref["ok"])
+        cancel = distance(crop(img, CANCEL, y + dy), ref["cancel"])
+        best = min(best, (max(ok / 15, cancel / 16), dy))
+    if best[0] > 1:
+        if y + OK[3] > img.height:
+            raise PartyNotReady("编成框可见，按钮行可能超出窗口，请增大窗口高度")
+        raise PartyNotReady("编成框可见，Cancel 和 OK 未在同一行通过图像核对")
+    return best[1]
+
+
+def party_from_buttons(im, cancel, ok):
+    """Check both image templates around a visible pair of DOM button centres."""
+    cx, cy = cancel
+    ox, oy = ok
+    left = (CANCEL[0] + CANCEL[2]) / 2
+    right = (OK[0] + OK[2]) / 2
+    scale = (ox - cx) / (right - left)
+    if not 0.5 <= scale <= 3.5 or abs(oy - cy) > 4 * scale:
+        raise PartyNotReady("网页 Cancel 和 OK 的排列不符")
+    x = cx - left * scale
+    mid = (cy + oy) / 2
+    if (
+        x + CANCEL[0] * scale < 0
+        or x + OK[2] * scale > im.width
+        or mid - 23 * scale < 0
+        or mid + 23 * scale > im.height
+    ):
+        raise PartyNotReady("网页按钮不完整，请增大窗口")
+    strip = im.crop(
+        (
+            round(x),
+            round(mid - 28 * scale),
+            round(x + 468 * scale),
+            round(mid + 28 * scale),
+        )
+    ).resize((468, 56), RESAMPLE.LANCZOS)
+    try:
+        _button_shift(strip, references(), 5 - OK[1], 5)
+    except PartyNotReady as exc:
+        raise PartyNotReady("网页按钮可见，Cancel 和 OK 图像核对未通过") from exc
+    return (round(ox), round(oy)), []
+
+
 def party_check(im, check_fire=True):
     p = normalize(im, "party")
     if not p:
         raise PartyNotReady("没有找到编成框，不能确认参战")
     y = p.anchors[0]
     ref = references()
-    if (
-        score(p.img, ref["ok"], OK, y) > 15
-        or score(p.img, ref["cancel"], CANCEL, y) > 16
-    ):
-        raise PartyNotReady("未同时看到参战页的 Cancel 和 OK，已停止")
+    shift = _button_shift(p.img, ref, y, 18)
     failures = []
     if check_fire:
         if set(ref.get("fire", {})) != set(TEAM_BOXES):
@@ -290,7 +339,7 @@ def party_check(im, check_fire=True):
             )
             if score(p.img, ref["fire"][name], box, y) > limit:
                 failures.append(name)
-    return p.point(345, y + 565), failures
+    return p.point(345, y + 565 + (shift if abs(shift) > 2 else 0)), failures
 
 
 def hp_percent(im, y):
@@ -407,7 +456,9 @@ def uia_rows(text, profile):
 def tier_hp(count):
     from gbf_auto import CFG
 
-    return next(hp for maximum, hp in CFG["hp_thresholds"] if count <= maximum)
+    from cdp_engine.policy import minimum_hp
+
+    return minimum_hp(count, CFG["hp_thresholds"])
 
 
 def scan(im, profile, text="", *, force_ocr=False):

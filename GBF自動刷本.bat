@@ -3,7 +3,7 @@ chcp 65001 >nul
 title GBF 自動刷本
 cd /d "%~dp0"
 
-for %%F in ("gbf_auto.py" "uia.ps1" "ref_turn1.png") do (
+for %%F in ("gbf_auto.py" "uia.ps1" "ref_turn1.png" "cdp_engine\policy.py") do (
   if not exist "%%~F" (
     echo Missing file: %%~F
     pause

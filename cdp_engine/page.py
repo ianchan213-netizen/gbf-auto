@@ -12,12 +12,23 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from raid_session import TRANSIENT, Stalled, is_finder, safe_text
+from raid_session import (
+    EP_MANUAL,
+    PROBLEM,
+    TRANSIENT,
+    RaidProblem,
+    Stalled,
+    is_finder,
+    safe_text,
+)
 from raid_vision import Unsafe, VerificationRequired, check_heading
 
-from . import notice
+from . import notice, policy
 from .browser import ORIGIN, official
-from .limits import BackupLimit, has_limit, is_limit
+from .limits import BackupLimit, RoomFull, has_limit, is_limit
+from .targets import with_targets
+from .transport import CDPCancelled
+from .verification import FORM_JS, RULES, challenge_signals
 
 ASSIST = ORIGIN + "/#quest/assist"
 PENDING = ASSIST + "/unclaimed"
@@ -30,7 +41,29 @@ def supporter(state):
     return bool(SUPPORTER.fullmatch(state["url"]))
 
 
-PROBE = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
+def supporter_controls(state):
+    """Limit the button-based fallback to the observed Seofon raid route."""
+    if (
+        not supporter(state)
+        or not re.search(r"#quest/supporter_raid/\d+/305411(?:/|$)", state["url"])
+        or state.get("controlsBlocked")
+        or state.get("dialog")
+        or not state.get("ok")
+        or not state.get("cancel")
+        or not re.search(r"\bEP\s*:?\s*\d+", state["text"], re.IGNORECASE)
+        or not re.search(
+            r"drop items|elixir uses allowed|strike time", state["text"], re.IGNORECASE
+        )
+    ):
+        return None
+    return tuple(state["cancel"]), tuple(state["ok"])
+
+
+PROBE = (
+    with_targets(Path(__file__).with_suffix(".js").read_text(encoding="utf-8"))
+    .replace("null/*__VERIFICATION__*/", json.dumps(RULES, ensure_ascii=False))
+    .replace("null/*__FORM_JS__*/", FORM_JS)
+)
 LOGIN = re.compile(
     r"ログインするアカウント|ゲーム初期設定|ログインしてください|sign in to|log in to|login required|ログイン.{0,10}キャンセル|"
     r"^\s*(?:(?:sign|log)\s*in|ログイン)\s*$",
@@ -40,6 +73,20 @@ LOGIN = re.compile(
 
 class TargetChanged(Stalled):
     """The old target is no longer actionable. Never click its old position."""
+
+
+class CancelSelection(Unsafe):
+    """Discard an uncommitted selection when a list-boundary request arrives."""
+
+
+class SafeStop(Unsafe):
+    """No new selection is pending, so the worker can finish."""
+
+
+class SupporterProblem(Stalled):
+    def __init__(self, state):
+        super().__init__("选人页提示已结束或资源不足")
+        self.state = state
 
 
 def loading(state):
@@ -52,28 +99,35 @@ def loading(state):
     )
 
 
-def validate(data, *, siete, recovery=False):
+def validate(data, *, siete, recovery=False, classify=False):
     if (
         not data
         or data.get("outside")
         or (data.get("url") and not official(data["url"]))
     ):
         raise Unsafe("离开了游戏页面，已断开")
-    if data.get("verification"):
+    if data.get("verification") or challenge_signals(data):
         raise VerificationRequired()
     if not official(data.get("url")):
         raise Unsafe("无法确认游戏网址")
+    data = dict(data)
     text = data.get("text") or ""
     if LOGIN.search(text):
         raise Unsafe("请在专用 Chrome 中手动登录")
     if "パーティ編成変更" in text:
         raise Unsafe("游戏要求变更编成，未替你确认，请手动检查")
     if text.strip():
-        data["text"] = safe_text(
-            text, siete=siete or is_limit(text), allow_transient=recovery
-        )
+        try:
+            data["text"] = safe_text(
+                text, siete=siete or is_limit(text), allow_transient=recovery
+            )
+        except RaidProblem:
+            if not classify or (not supporter(data) and data["url"] != ASSIST):
+                raise
+            data["problem"] = True
     else:
         data["text"] = ""
+    data["done"] = bool(data.get("done")) or policy.is_result(text, data["url"])
     return data
 
 
@@ -87,38 +141,142 @@ class Page:
         self.last_frame = None
         self.reload_epoch = None
         self.pending_entry = False
+        self.break_notice = None
+        self.runtime = None
+        self.control_notice = None
 
     def check(self):
-        self.clock.check()
+        # Timed automatic breaks happen only at a list boundary. A manual
+        # break or user stop always takes immediate priority.
+        if self.break_notice is None or self.clock.until is not None:
+            self.clock.check()
         if self.stop.is_set():
             raise Unsafe("用户已停止")
         if self.tab.closed:
             raise Unsafe("与专用 Chrome 的连接已断开")
 
-    def sleep(self, seconds):
-        deadline = time.monotonic() + seconds
+    def at_list(self):
+        """A pause is acknowledged only between rooms, never mid-confirmation."""
+        rt = self.runtime
+        if rt is None or self.pending_entry:
+            return
+        self.check()
+        if rt.stop_requested:
+            raise SafeStop("已安全停止，未再选房")
+        if not rt.paused:
+            return
+        self.clock.pause()
+        rt.stats(pause_ack=True)
+        self.control_notice("已暂停 · 继续时重新核对列表")
+        try:
+            while rt.paused:
+                self.check()
+                if rt.stop_requested:
+                    raise SafeStop("已安全停止，未再选房")
+                self.stop.wait(0.15)
+        finally:
+            rt.stats(pause_ack=False)
+        self.check()
+        if rt.stop_requested:
+            raise SafeStop("已安全停止，未再选房")
+        self.clock.start()
+        self.control_notice("继续 · 重新检查列表")
+
+    def capacity_wait(self, seconds):
+        if self.runtime is None:
+            self.sleep(seconds)
+            return
+        self.runtime.stats(wait_until=time.monotonic() + seconds)
+        try:
+            self.sleep(seconds, capacity=True)
+        finally:
+            self.runtime.stats(wait_until=None)
+
+    def scheduled_break(self):
+        self.at_list()
+        if self.break_notice is None or not self.clock.due():
+            return
+        self.check()
+        if self.pending_entry:
+            raise Unsafe("参战结果未确认，不自动恢复")
+        self.clock.rest()
+        self.break_notice(
+            f"定时休息 {self.clock.last_minutes} 分钟 · 结束后复查当前列表"
+        )
+        while self.clock.left() > 0:
+            if self.runtime and self.runtime.stop_requested:
+                raise SafeStop("定时恢复已取消")
+            if self.stop.wait(min(0.25, self.clock.left())) or self.tab.closed:
+                raise Unsafe("已取消定时恢复")
+        if self.stop.is_set() or self.tab.closed:
+            raise Unsafe("已取消定时恢复")
+        self.clock.start()
+        self.check()
+        self.break_notice("休息结束 · 正在重新核对游戏页面")
+        self.at_list()
+
+    def sleep(self, seconds, *, capacity=False):
+        start = time.monotonic()
+        deadline = start + seconds
+        next_check = start + 10
         while True:
             self.check()
-            left = deadline - time.monotonic()
-            if left <= 0:
+            if capacity:
+                self.at_list()
+            now = time.monotonic()
+            if now >= deadline:
                 return
-            self.stop.wait(min(0.1, left))
+            if now >= next_check:
+                # The three-raid cooldown may last minutes. Only observe it here.
+                self.state(allow_limit=True, recovery=True)
+                next_check = now + 10
+                continue
+            self.stop.wait(min(0.1, deadline - now))
 
-    def state(self, request="state", *, recovery=False, allow_limit=False):
+    def state(
+        self,
+        request="state",
+        *,
+        recovery=False,
+        allow_limit=False,
+        inspect_refusal=False,
+    ):
         self.check()
-        if request not in {"list", "state", "top", "next"}:
+        if request not in {
+            "list",
+            "state",
+            "panel",
+            "top",
+            "next",
+            "recent",
+            "recentTop",
+            "recentMore",
+        }:
             raise ValueError("unknown page operation")
+        if request in {"recentTop", "recentMore"}:
+            self._writable()
+            before = self.state("recent")
+            if (
+                before["url"] != ASSIST
+                or before.get("view") != "recent"
+                or before.get("dialog")
+                or before.get("ok")
+                or before.get("busy")
+            ):
+                raise Unsafe("Recent 列表已变化，未滚动")
         if request in {"top", "next"}:
             self._writable()
             self.state("list")
         expression = f"({PROBE})({json.dumps(request)})"
         for attempt in range(3):
             try:
-                data = self.tab.evaluate(expression)
+                data = self.tab.evaluate(expression, cancel_event=self.stop)
                 break
+            except CDPCancelled as exc:
+                raise Unsafe("用户已停止") from exc
             except RuntimeError as exc:
                 # A navigation may replace the document while a read is in flight.
-                if request not in {"state", "list"} or not re.search(
+                if request not in {"state", "list", "panel", "recent"} or not re.search(
                     r"Execution context was destroyed|Cannot find context",
                     str(exc),
                     re.IGNORECASE,
@@ -128,10 +286,29 @@ class Page:
                     raise Stalled("等待新页面超时") from exc
                 self.sleep(0.3)
         self.check()
-        result = validate(data, siete=self.siete, recovery=recovery)
+        result = validate(
+            data, siete=self.siete, recovery=recovery, classify=not self.readonly
+        )
+        if supporter(result) or result["url"] == ASSIST:
+            self._check_notice(result, inspect_refusal)
+        if not self.readonly and not allow_limit and has_limit(result):
+            raise BackupLimit("同时救援已达三场")
+        return result
+
+    def _check_notice(self, result, inspect_refusal):
+        """Recognize a foreground refusal before interpreting party/list controls."""
+        text = result["text"]
+        can_inspect = not self.readonly and not result["done"]
+        modal = result.get("okDialog")
+        single_ok = (
+            can_inspect and result.get("dialog") and result["ok"] and modal is not None
+        )
+        full = bool(single_ok and notice.FULL_DIALOG.fullmatch(modal))
+        waiting_ok = can_inspect and notice.FULL.search(text)
+        image = None
         if (
             notice.FILE.is_file()
-            and (result["url"] == ASSIST or supporter(result))
+            and not (full or waiting_ok or result.get("problem"))
             and (
                 (not result["ok"] and is_limit(result["text"]))
                 or (
@@ -157,9 +334,56 @@ class Page:
                     raise Unsafe("上限弹窗按钮位置不符，未点击")
                 result["limit_image"] = language
                 result["ok"] = result["ok"] or point
-        if not self.readonly and not allow_limit and has_limit(result):
-            raise BackupLimit("同时救援已达三场")
-        return result
+        if (
+            single_ok
+            and not has_limit(result)
+            and not full
+            and re.fullmatch(r"(?:Battle\s*)?(?:OK)?", modal, re.IGNORECASE)
+        ):
+            if image is None:
+                image = self._capture()
+            x, y = result["ok"]
+            full = notice.full_image(
+                image,
+                (
+                    x * image.width / result["width"],
+                    y * image.height / result["height"],
+                ),
+            )
+        if full or waiting_ok:
+            other = notice.FULL.sub("", text)
+            if (
+                has_limit(result)
+                or PROBLEM.search(other)
+                or EP_MANUAL.search(other)
+                or TRANSIENT.search(other)
+            ):
+                raise Unsafe("满员提示与其他提示同时出现，未操作")
+            result["roomFull"] = full
+            if not inspect_refusal:
+                raise RoomFull(result)
+        elif result.get("problem"):
+            # Never accept a purchase/restore prompt or turn an unidentified
+            # full-room notice into a refresh of the underlying party page.
+            if not (
+                can_inspect
+                and supporter(result)
+                and not has_limit(result)
+                and re.search(
+                    r"\bended\b|not enough (?:AP|EP|(?:raid )?points)|insufficient (?:AP|EP)|EPが不足",
+                    text,
+                    re.IGNORECASE,
+                )
+                and not re.search(
+                    r"full\b|use (?:a |an )?soul|(?:restore|refill) (?:your )?EP|EPを回復",
+                    text,
+                    re.IGNORECASE,
+                )
+            ):
+                raise RaidProblem()
+            result["entryProblem"] = True
+            if not inspect_refusal:
+                raise SupporterProblem(result)
 
     def read(self, **kw):
         state = self.state()
@@ -178,10 +402,14 @@ class Page:
             raise Unsafe("只读检查禁止操作页面")
 
     def _capture(self):
-        raw = self.tab.send(
-            "Page.captureScreenshot",
-            {"format": "png", "fromSurface": True, "captureBeyondViewport": False},
-        )
+        try:
+            raw = self.tab.send(
+                "Page.captureScreenshot",
+                {"format": "png", "fromSurface": True, "captureBeyondViewport": False},
+                cancel_event=self.stop,
+            )
+        except CDPCancelled as exc:
+            raise Unsafe("用户已停止") from exc
         self.check()
         with Image.open(
             io.BytesIO(base64.b64decode(raw["data"], validate=True))
@@ -205,12 +433,82 @@ class Page:
         self.check()
         return image
 
-    def _dispatch(self, point, state):
+    def _dispatch(self, point, state, *, recheck_row=None, confirm_entry=False):
+        self._writable()
+        # A verification form may appear during OCR or target checking.
+        # Always re-read immediately before pressing, never between down and up.
+        request = (
+            "recent"
+            if "view" in state
+            else "panel"
+            if "panelVisible" in state
+            else "list"
+            if recheck_row
+            else "state"
+        )
+        guard = self.state(request)
+        checked = (
+            "url",
+            "epoch",
+            "turn",
+            "width",
+            "height",
+            "ok",
+            "dialog",
+            "done",
+            "view",
+            "slot",
+            "capacities",
+            "active",
+            "full",
+            "cutin",
+            "cancel",
+            "controlsBlocked",
+            "pending",
+            "refresh",
+        )
+        changed = [key for key in checked if guard.get(key) != state.get(key)]
+        if changed:
+            if (
+                (guard["url"] == ASSIST or supporter(guard))
+                and (guard.get("dialog") or guard.get("ok") or "refresh" in changed)
+                and not {"epoch", "url"}.intersection(changed)
+            ):
+                # A modal can hide controls one frame before its text appears.
+                # Re-read for a known refusal, never resume the original click.
+                for _ in range(4):
+                    self.sleep(0.15)
+                    fresh = self.state()
+                    if any(fresh[k] != guard[k] for k in ("url", "epoch")):
+                        break
+            raise Unsafe("点击前页面发生变化，已取消 · " + "、".join(changed))
+        if request == "panel" and guard.get("targets") != state.get("targets"):
+            raise Unsafe("点击前 Finder 副本已变化")
+        if recheck_row is not None and tuple(recheck_row(guard)["point"]) != tuple(
+            point
+        ):
+            raise TargetChanged("房间位置发生变化，未点击")
+        if "view" in state and any(
+            guard.get(k) != state.get(k)
+            for k in ("recentRows", "recentTab", "finderTab", "busy")
+        ):
+            raise Unsafe("点击前 Recent 列表已变化，已取消")
+        if (
+            recheck_row
+            and self.runtime
+            and (self.runtime.paused or self.runtime.stop_requested)
+        ):
+            raise CancelSelection("已取消本次选房")
+        self._send_click(point, guard, confirm_entry=confirm_entry)
+
+    def _send_click(self, point, state, *, confirm_entry=False):
         self._writable()
         x, y = point
         if not (0 < x < state["width"] and 0 < y < state["height"]):
             raise Unsafe("目标不在游戏可见区域内")
         args = {"x": x, "y": y, "button": "left", "clickCount": 1}
+        if confirm_entry:
+            self.pending_entry = True
         self.tab.send(
             "Input.dispatchMouseEvent", dict(args, type="mousePressed", buttons=1)
         )
@@ -220,7 +518,7 @@ class Page:
         )
         self.check()
 
-    def click(self, point, reference, *, confirm=None, expected=None):
+    def click(self, point, reference, *, confirm=None, expected=None, controls=None):
         """The existing English scanner provides image pixels, not CSS pixels."""
         self._writable()
         previous = self.last_frame
@@ -250,6 +548,10 @@ class Page:
                 or state["done"]
             ):
                 raise Unsafe("参战页已变化或已确认，未重复点击")
+            if state.get("controlsBlocked") or (
+                controls is not None and supporter_controls(state) != controls
+            ):
+                raise Unsafe("参战按钮被遮挡或已变化，未点击")
             ok, failed = confirm(fresh)
             if failed or ok != point:
                 raise Unsafe("点击前队伍或确认按钮发生变化")
@@ -259,10 +561,12 @@ class Page:
                 abs(target[0] - css[0]) > 40 or abs(target[1] - css[1]) > 12
             ):
                 raise Unsafe("确认按钮被其他对话框遮挡，未点击")
-            self.pending_entry = True
+            if controls is not None:
+                # Preserve the exact CSS centre rather than round-trip image pixels.
+                css = controls[1]
         elif not is_finder(state["text"]) or state["ok"] or supporter(state):
             raise Unsafe("未确认英文救援列表")
-        self._dispatch(css, state)
+        self._dispatch(css, state, confirm_entry=confirm is not None)
 
     def enable_ready(self, state, indicator):
         """Only a positively identified blank READY prompt can receive this tap."""
@@ -298,25 +602,75 @@ class Page:
         return True
 
     def dismiss_limit(self, state):
+        return self._dismiss_notice(state, limit=True)
+
+    def dismiss_full(self, state):
+        return self._dismiss_notice(state, limit=False)
+
+    def _dismiss_notice(self, state, *, limit):
+        """Guard the foreground notice, not the live list behind it."""
         self._writable()
-        latest = self.state(allow_limit=True)
-        if not (
-            has_limit(state)
-            and has_limit(latest)
-            and latest["ok"]
-            and all(
-                state[k] == latest[k] for k in ("url", "epoch", "ok", "width", "height")
+        if state["url"] != ASSIST and not supporter(state):
+            return False
+
+        def matches(snapshot):
+            return has_limit(snapshot) if limit else snapshot.get("roomFull")
+
+        if not matches(state) or not state["ok"] or state.get("done"):
+            return False
+        for _ in range(2):
+            latest = self.state(allow_limit=limit, inspect_refusal=not limit)
+            if (
+                not matches(latest)
+                or latest["done"]
+                or any(
+                    state[k] != latest[k]
+                    for k in ("url", "epoch", "ok", "width", "height")
+                )
+            ):
+                return False
+        self._send_click(latest["ok"], latest)
+        return True
+
+    def switch_assist(self, state, destination):
+        """Only the opposite, uniquely hit-tested tab on a settled Assist view."""
+        self._writable()
+        source = {"recent": "finder", "finder": "recent"}.get(destination)
+        field = destination + "Tab"
+        latest = self.state("recent")
+        if (
+            not source
+            or state.get("view") != source
+            or state.get("url") != ASSIST
+            or not state.get(field)
+            or any(
+                s.get(k)
+                for s in (state, latest)
+                for k in ("dialog", "ok", "done", "busy")
+            )
+            or any(
+                state.get(k) != latest.get(k)
+                for k in ("url", "epoch", "view", "width", "height", field)
+            )
+            or (
+                destination == "finder"
+                and state.get("recentRows") != latest.get("recentRows")
             )
         ):
-            return False
-        self._dispatch(latest["ok"], latest)
-        return True
+            raise Unsafe("救援页面或标签位置已变化，未切换")
+        self._dispatch(latest[field], latest)
 
     def press(self, state, field):
         self._writable()
         if field not in {"ok", "full", "refresh", "pending"}:
             raise Unsafe("未知按钮")
-        latest = self.state()
+        if field == "refresh" and "panelVisible" in state:
+            from .panel import Target
+
+            latest = self.state("panel")
+            Target.read(state).require(latest)
+        else:
+            latest = self.state()
         if (
             not state.get(field)
             or latest.get(field) != state[field]
@@ -348,8 +702,17 @@ class Page:
                 raise Unsafe("确认信息已变化")
         self._dispatch(latest[field], latest)
 
-    def select_row(self, old, *, pbhl=False):
+    def select_row(self, old, *, pbhl=False, panel=None, tiered=True):
         self._writable()
+        if panel is not None:
+            state = self.state("panel")
+            row = panel.recheck(old, state, tiered)
+            self._dispatch(
+                row["point"],
+                state,
+                recheck_row=lambda current: panel.recheck(old, current, tiered),
+            )
+            return
         state = self.state("list")
         from .finder import on_list, recheck
 
@@ -357,11 +720,35 @@ class Page:
             raise Unsafe("列表已被对话框遮挡")
 
         row = recheck(old, state["cards"], pbhl)
-        self._dispatch(row["point"], state)
+        self._dispatch(
+            row["point"],
+            state,
+            recheck_row=lambda current: recheck(old, current["cards"], pbhl),
+        )
 
     def reload(self, previous, *, recovery=False, limit=False):
         self._writable()
-        current = self.state(recovery=recovery, allow_limit=limit)
+        if previous.get("view") == "recent":
+            current = self.state("recent")
+            if (
+                current.get("view") != "recent"
+                or current.get("dialog")
+                or current.get("busy")
+            ):
+                raise Unsafe("Recent 页面已切换，未刷新")
+        else:
+            refusal = recovery and previous.get("entryProblem") and supporter(previous)
+            current = self.state(
+                recovery=recovery, allow_limit=limit, inspect_refusal=bool(refusal)
+            )
+            if refusal and (
+                "roomFull" in current
+                or not current.get("entryProblem")
+                or current.get("okDialog") != previous.get("okDialog")
+            ):
+                if "roomFull" in current:
+                    raise RoomFull(current)
+                raise Unsafe("选人提示已变化，未刷新")
         limit_ok = limit and has_limit(previous) and has_limit(current)
         if limit and not limit_ok:
             raise Unsafe("上限提示已变化，未刷新")
@@ -373,6 +760,7 @@ class Page:
             or (
                 current["ok"]
                 and not limit_ok
+                and not (recovery and current.get("entryProblem"))
                 and not (recovery and TRANSIENT.search(current["text"]))
             )
             or current["done"]
@@ -383,13 +771,28 @@ class Page:
         self.reload_epoch = current["epoch"]
         self.tab.send("Page.reload", {"ignoreCache": False})
 
-    def navigate(self, url, *, recovery=False):
+    def navigate(self, url, *, recovery=False, after_refusal=None):
         self._writable()
         if url not in (ASSIST, PENDING):
             raise Unsafe("未允许的目标页面")
         current = self.state(recovery=recovery)
+        if after_refusal is not None and (
+            url != ASSIST
+            or not supporter(current)
+            or current["done"]
+            or current.get("dialog")
+            or current.get("controlsBlocked")
+            or (current["ok"] and not current.get("cancel"))
+            or any(
+                current.get(k) != after_refusal.get(k)
+                for k in ("url", "epoch", "cancel", "ok", "turn")
+            )
+        ):
+            raise Unsafe("选人页或按钮已变化，未跳转")
         if current["ok"] and not (
-            current["done"] or (recovery and TRANSIENT.search(current["text"]))
+            after_refusal is not None
+            or current["done"]
+            or (recovery and TRANSIENT.search(current["text"]))
         ):
             raise Unsafe("出现未处理的确认窗口，未跳转")
         self._writable()

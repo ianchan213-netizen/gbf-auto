@@ -33,24 +33,29 @@ def worker_state():
 
 
 class Controls(unittest.TestCase):
-    def test_switching_modes_isolates_controls(self):
+    def test_foreground_uses_the_selected_list_without_a_fixed_boss_tab(self):
         ui = MagicMock()
-        ui.profile.return_value = load_profiles()["pbhl"]
+        ui.profiles = load_profiles()
         ui.hp.get.return_value = 30
-        ui.mode.get.return_value = "siete"
+        ui.backend.get.return_value = "desktop"
         ui.idle.get.return_value = 8
         ui.low.get.return_value = 185
         ui.high.get.return_value = 205
         Desk.switch_mode(ui)
-        ui.en.grid_remove.assert_called_once()
-        ui.jp.grid.assert_called_once()
-        self.assertEqual(Desk.options(ui), SieteOptions(8, (185, 205)))
-        ui.fire.get.assert_not_called()
-        ui.mode.get.return_value = "finder"
-        ui.low.get.return_value = -1
-        Desk.switch_mode(ui)
-        ui.jp.grid_remove.assert_called_once()
-        self.assertEqual(Desk.options(ui).profile["min_hp"], 30)
+        ui.current.grid_remove.assert_called_once()
+        ui.front.grid.assert_called_once()
+        opts = Desk.options(ui)
+        self.assertEqual(opts.resolve(LIST), SieteOptions(8, (185, 205)))
+        self.assertEqual(
+            opts.resolve("Backup Requests Finder Wings of Terror (Impossible)").profile[
+                "min_hp"
+            ],
+            30,
+        )
+        with self.assertRaises(Unsafe):
+            opts.resolve("Backup Requests Finder Unknown")
+        with self.assertRaises(VerificationRequired):
+            opts.resolve(LIST + " Access Verification")
         self.assertEqual(g.CFG["max3_rest"], (175, 200))
         self.assertEqual(g.CFG["full_idle_refresh"], 5)
 
@@ -81,13 +86,19 @@ class Controls(unittest.TestCase):
     def test_verification_alert_delivered_once_and_persists(self):
         ui = MagicMock()
         ui.bus = queue.Queue()
+        ui.alert = False
         ui.bus.put(VerificationRequired())
+        ui.bus.put(VerificationRequired())
+        ui.bus.put("late status")
         ui.bus.put(None)
         ui.clock = BreakClock()
         ui.stop = threading.Event()
         ui.stop.set()
         ui.thread = None
-        Desk.tick(ui)
+        with patch("raid_desk.alert_async") as sound:
+            Desk.tick(ui)
+            Desk.tick(ui)
+            sound.assert_called_once()
         ui.root.bell.assert_called_once()
         self.assertIn("手动验证", ui.status.set.call_args.args[0])
         self.assertTrue(ui.alert)

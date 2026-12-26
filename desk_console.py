@@ -1,0 +1,374 @@
+"""Local desktop views over the same bounded runtime used by the Web UI."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from gbf_runtime import LOG_CAPACITY
+
+BOUNDS = {
+    "minutes": (1, 600),
+    "maximum": (0, 9999),
+    "hp": (0, 100),
+    "idle": (1, 60),
+    "low": (1, 3600),
+    "high": (1, 3600),
+    "list_scroll_max": (0, 50),
+    "unclaimed_every": (0, 50),
+    "unclaimed_max": (1, 200),
+}
+FLAGS = (
+    "fire",
+    "repeat",
+    "refresh",
+    "cleanup",
+    "skip_cutin",
+    "auto_resume",
+    "water_profile",
+    "follow_tiers",
+    "notify_popup",
+)
+SHARED = ("list_scroll_max", "unclaimed_every", "unclaimed_max", "notify_popup")
+LEVELS = {"全部": "all", "提醒及异常": "warn", "仅异常": "error", "普通": "info"}
+
+
+def settings_path():
+    root = os.environ.get("LOCALAPPDATA") or Path.home() / ".config"
+    return Path(root) / "GBF-RaidDesk" / "desktop.json"
+
+
+def validate(values):
+    if not isinstance(values, dict) or set(values) != set(BOUNDS).union(FLAGS):
+        raise ValueError("桌面设置字段不完整或不受支持")
+    for key, (lo, hi) in BOUNDS.items():
+        if type(values[key]) is not int or not lo <= values[key] <= hi:
+            raise ValueError(f"{key} 需要 {lo}–{hi} 之间的整数")
+    if values["low"] > values["high"]:
+        raise ValueError("三场上限的最短等待不能超过最长等待")
+    if any(type(values[k]) is not bool for k in FLAGS):
+        raise ValueError("开关设置无效")
+    return values
+
+
+def read_settings(path, existing, *, allow_web=False):
+    if path.stat().st_size > 131072:
+        raise ValueError("配置文件超过 128 KB")
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise TypeError("请使用设置页导出的 JSON 文件")
+    if data.get("app") == "RaidDesk":
+        if data.get("version") != 1:
+            raise ValueError("无法读取此版本的桌面设置")
+        return validate(data.get("values")), "桌面设置"
+    if not allow_web:
+        raise ValueError("本地设置格式不匹配")
+    # Web UI exports a flat object. Its on-disk config wraps it in values.
+    source = data.get("values", data)
+    if not isinstance(source, dict):
+        raise TypeError("Web UI 配置格式不匹配")
+    change = {k: source[k] for k in SHARED if k in source}
+    count = len(change)
+    if "max3_rest" in source:
+        pair = source["max3_rest"]
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(
+                type(v) not in (int, float) or not 1 <= v <= 3600 or int(v) != v
+                for v in pair
+            )
+        ):
+            raise ValueError("三场等待需要两个 1–3600 之间的整数秒")
+        change.update(low=int(pair[0]), high=int(pair[1]))
+        count += 1
+    if not count:
+        raise ValueError("未找到兼容的 Web UI 选项")
+    return validate(existing | change), f"Web UI 的 {count} 项兼容设置"
+
+
+def write_settings(path, values):
+    payload = {"app": "RaidDesk", "version": 1, "values": validate(values)}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="desktop-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def log_line(row):
+    return f"{row['ts']}   {row['text']}\n"
+
+
+class ConsoleViews:
+    """All widget access stays on the Tk thread."""
+
+    def values(self):
+        return validate({k: getattr(self, k).get() for k in (*BOUNDS, *FLAGS)})
+
+    def settings_action(self, action):
+        import tkinter as tk
+        from tkinter import filedialog
+
+        if self.thread:
+            return
+        try:
+            path = settings_path()
+            if action == "defaults":
+                values, label = self.defaults, "默认设置"
+            elif action in ("open", "load"):
+                if action == "open":
+                    src = filedialog.askopenfilename(
+                        title="导入桌面或 Web UI 设置", filetypes=[("JSON", "*.json")]
+                    )
+                    if not src:
+                        return
+                    path = Path(src)
+                elif not path.is_file():
+                    return
+                values, label = read_settings(
+                    path, self.values(), allow_web=action == "open"
+                )
+            elif action in ("export", "save"):
+                values = self.values()
+                if action == "export":
+                    target = filedialog.asksaveasfilename(
+                        title="导出桌面设置",
+                        initialfile="RaidDesk.json",
+                        defaultextension=".json",
+                        filetypes=[("JSON", "*.json")],
+                    )
+                    if not target:
+                        return
+                    path = Path(target)
+                write_settings(path, values)
+                self.report(
+                    "已导出桌面设置"
+                    if action == "export"
+                    else "已保存设置，下次打开时自动载入"
+                )
+                return
+            else:
+                raise ValueError("不支持的设置操作")
+            for name, value in values.items():
+                getattr(self, name).set(value)
+            self.panel_hint()
+            self.report(
+                f"已载入{label}" + ("，点击保存后下次沿用" if action != "load" else "")
+            )
+        except (
+            ValueError,
+            TypeError,
+            tk.TclError,
+            OverflowError,
+            RecursionError,
+        ) as exc:
+            self.report(
+                "设置未更改 · "
+                + (str(exc) if isinstance(exc, ValueError) else "请检查设置和文件格式")
+            )
+        except OSError:
+            self.report("无法读写设置文件，请检查文件权限")
+
+    def report(self, message):
+        if not self.alert:
+            self.status.set(message)
+        self.append(message)
+
+    def build_settings_buttons(self, parent):
+        import tkinter as tk
+        from tkinter import ttk
+
+        bar = tk.Frame(parent, bg="#f1f4f8")
+        bar.pack(fill="x", padx=16, pady=8)
+        for i, (label, action) in enumerate(
+            (
+                ("保存设置", "save"),
+                ("导入 JSON", "open"),
+                ("导出 JSON", "export"),
+                ("恢复默认", "defaults"),
+            )
+        ):
+            bar.columnconfigure(i, weight=1, uniform="button")
+            btn = ttk.Button(
+                bar, text=label, command=lambda a=action: self.settings_action(a)
+            )
+            btn.grid(row=0, column=i, sticky="ew", padx=3)
+            self.controls.append(btn)
+        for line in (
+            "保存后自动载入。导入和恢复默认只改当前设置，点击保存才会写入本机。",
+            "可从网页导入三场等待、列表滚动、结算间隔、结算上限和停止提醒。",
+        ):
+            tk.Label(
+                parent,
+                text=line,
+                bg="#f1f4f8",
+                fg="#476078",
+                anchor="w",
+                wraplength=565,
+                justify="left",
+            ).pack(fill="x", padx=20, pady=3)
+
+    def build_history(self, parent):
+        import tkinter as tk
+        from tkinter import ttk
+
+        row = tk.Frame(parent, bg="#f1f4f8")
+        row.pack(fill="x", padx=16, pady=10)
+        self.search = tk.StringVar()
+        self.level = tk.StringVar(value="全部")
+        self.follow = tk.BooleanVar(value=True)
+        self.history_info = tk.StringVar()
+        tk.Label(row, text="搜索", bg="#f1f4f8", fg="#223e60").pack(side="left")
+        ttk.Entry(row, textvariable=self.search, width=16).pack(
+            side="left", fill="x", expand=True, padx=8
+        )
+        ttk.Combobox(
+            row,
+            values=tuple(LEVELS),
+            textvariable=self.level,
+            state="readonly",
+            width=10,
+        ).pack(side="left")
+        ttk.Checkbutton(
+            row,
+            text="自动滚动",
+            variable=self.follow,
+            style="Panel.TCheckbutton",
+            command=self.refresh_history,
+        ).pack(side="left", padx=8)
+        box = tk.Frame(parent, bg="white")
+        box.pack(fill="both", expand=True, padx=16)
+        self.history = tk.Text(
+            box,
+            width=54,
+            height=9,
+            padx=10,
+            pady=9,
+            bd=0,
+            wrap="word",
+            state="disabled",
+            fg="#2b4863",
+        )
+        scroll = ttk.Scrollbar(box, orient="vertical", command=self.history.yview)
+        scroll.pack(side="right", fill="y")
+        self.history.configure(yscrollcommand=scroll.set)
+        self.history.pack(fill="both", expand=True)
+        for tag, color in (
+            ("warn", "#986017"),
+            ("error", "#ac2941"),
+            ("mark", "#08786c"),
+        ):
+            self.history.tag_configure(tag, foreground=color)
+        footer = tk.Frame(parent, bg="#f1f4f8")
+        footer.pack(fill="x", padx=16, pady=9)
+        tk.Label(
+            footer, textvariable=self.history_info, bg="#f1f4f8", fg="#476078"
+        ).pack(side="left")
+        for label, cmd in [
+            ("导出", self.export_history),
+            ("复制", self.copy_history),
+            ("清屏", self.clear_history),
+            ("标记", lambda: self.append("◆ 手动标记", "mark")),
+        ]:
+            ttk.Button(footer, text=label, width=6, command=cmd).pack(
+                side="right", padx=2
+            )
+        self.cleared_until = 0
+        self.search.trace_add("write", self.refresh_history)
+        self.level.trace_add("write", self.refresh_history)
+        self.tabs.bind("<<NotebookTabChanged>>", self.refresh_history)
+
+    def history_rows(self):
+        rows = self.runtime.log_entries(limit=LOG_CAPACITY)["entries"]
+        rows = [r for r in rows if r["seq"] > self.cleared_until]
+        return self.runtime.filter_entries(
+            rows, self.search.get(), LEVELS[self.level.get()]
+        )
+
+    def refresh_history(self, *_):
+        if self.tabs.index("current") != 1:
+            return
+        rows = self.history_rows()
+        y = self.history.yview()[0]
+        self.history.configure(state="normal")
+        self.history.delete("1.0", "end")
+        for r in rows:
+            self.history.insert("end", log_line(r), r["level"])
+        self.history.configure(state="disabled")
+        if self.follow.get():
+            self.history.see("end")
+        else:
+            self.history.yview_moveto(y)
+        self.history_info.set(f"匹配 {len(rows)} 条  ·  缓存 {LOG_CAPACITY} 条")
+
+    def copy_history(self):
+        if rows := self.history_rows():
+            self.root.clipboard_clear()
+            self.root.clipboard_append("".join(map(log_line, rows)))
+            self.history_info.set(f"已复制 {len(rows)} 条")
+
+    def clear_history(self):
+        items = self.runtime.log_entries(limit=1)["entries"]
+        if items:
+            self.cleared_until = items[-1]["seq"]
+        self.refresh_history()
+
+    def export_history(self):
+        from tkinter import filedialog
+
+        path = filedialog.asksaveasfilename(
+            title="导出筛选后的日志",
+            initialfile="RaidDesk.log",
+            defaultextension=".log",
+            filetypes=[("日志", "*.log")],
+        )
+        if path:
+            try:
+                rows = self.history_rows()
+                Path(path).write_text(
+                    "".join(map(log_line, rows)), encoding="utf-8-sig"
+                )
+                self.history_info.set(f"已导出 {len(rows)} 条")
+            except OSError:
+                self.history_info.set("写入日志失败")
+
+    def build_help(self, parent):
+        import tkinter as tk
+
+        for title, desc in (
+            (
+                "开始前",
+                "打开专用 Chrome 并登录。选好 Finder 面板，再点「只读检查窗口」核对副本和选房规则。",
+            ),
+            (
+                "暂停与停止",
+                "后台暂停和安全停止在选下一间房前生效。暂停时本地运行计时也暂停。立即停止或 F8 可取消等待，游戏内 FULL 可能继续。",
+            ),
+            (
+                "满员与三场上限",
+                "单房已满只确认一次 OK。三场上限先等待，再到 Recent 查 Joined。未满三场会回到顶部，切回 Finder 核对原副本。",
+            ),
+            (
+                "排查问题",
+                "搜索「满员」或「已停止」定位问题。仅复制、导出筛选结果。遇到访问验证时，请手动完成后再启动。",
+            ),
+        ):
+            box = tk.Frame(parent, bg="white", padx=14, pady=6)
+            box.pack(fill="x", padx=16, pady=(8, 0))
+            tk.Label(
+                box,
+                text=title,
+                bg="white",
+                fg="#08786c",
+                font=("Microsoft YaHei UI", 10, "bold"),
+            ).pack(anchor="w")
+            tk.Label(
+                box, text=desc, wraplength=560, justify="left", fg="#2b4863", bg="white"
+            ).pack(anchor="w")

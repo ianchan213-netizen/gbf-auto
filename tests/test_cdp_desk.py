@@ -606,10 +606,12 @@ class RaidFlowTests(unittest.TestCase):
     def test_hidden_desktop_idle_field_does_not_block_cdp(self):
         ui = MagicMock()
         ui.backend.get.return_value = "cdp"
-        ui.mode.get.return_value = "siete"
+        ui.follow_tiers.get.return_value = True
+        ui.water_profile.get.return_value = False
         ui.low.get.return_value = 175
+        ui.list_scroll_max.get.return_value = 8
         ui.high.get.return_value = 200
-        self.assertEqual(Desk.options(ui), SieteOptions())
+        self.assertEqual(Desk.options(ui), session.panel.Current())
         ui.idle.get.assert_not_called()
         with self.assertRaises(ValueError):
             Config(JP.game, maximum=-1)
