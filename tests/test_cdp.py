@@ -22,6 +22,8 @@ import tempfile
 import threading
 import time
 import unittest
+from refresh_fixture import disabled_refresh
+from unittest.mock import patch as refresh_patch
 from unittest import mock
 
 from PIL import Image
@@ -865,6 +867,7 @@ class AssistPresetTests(unittest.TestCase):
 
 
 # ===================== 單次流程：進場 → FULL AUTO → 撤退 =====================
+@refresh_patch("gbf_cdp.BattleRefresh", new=disabled_refresh)
 class OneCycleTests(unittest.TestCase):
     def setUp(self):
         self._tab = g.TAB
@@ -1014,7 +1017,7 @@ class OneCycleTests(unittest.TestCase):
             order.append('FULL')
             return True
 
-        def turn2():
+        def turn2(**kwargs):
             order.append('TURN2')
             return True
 

@@ -2,6 +2,8 @@
 
 import threading
 import unittest
+from refresh_fixture import disabled_refresh
+from unittest.mock import patch as refresh_patch
 from unittest.mock import Mock, call, patch
 
 from test_cdp_desk import PARTY, listing, row, state, stub_page
@@ -29,6 +31,7 @@ def screen(
     )
 
 
+@refresh_patch("cdp_engine.battle.BattleRefresh", new=disabled_refresh)
 class CurrentPanelTests(unittest.TestCase):
     def test_auto_discovers_name_and_capacity_without_preset_numbers(self):
         for name, cap, english in [

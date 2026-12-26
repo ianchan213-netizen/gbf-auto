@@ -7,6 +7,7 @@ import numpy as np
 from PIL import ImageGrab, Image
 
 from cdp_engine import policy
+from battle_refresh import BattleRefresh
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UIA = os.path.join(HERE, 'uia.ps1')
@@ -872,7 +873,10 @@ def run():
             if not reached:
                 log('battle screen not reached in 40s -> continue'); continue
             log('TURN1 screen reached after', j + 1, 's')
-            press_f5(hwnd)
+            refresh_rule = BattleRefresh()
+            if refresh_rule.entered():
+                log('全局規則 · 入場 30% 機率刷新一次')
+                press_f5(hwnd)
             done = False
             unknown_streak = 0
             for k in range(200):
@@ -917,6 +921,12 @@ def run():
                     wait(rnd(0.5, 1.5))
                     continue
                 unknown_streak = 0
+                if refresh_rule.due():
+                    log('全局規則 · TURN 1 FULL 後 10–15 秒刷新一次')
+                    press_f5(hwnd)
+                    continue
+                if refresh_rule.pending:
+                    continue
                 if sim < CFG['turn_ready_sim']:
                     log('TURN changed -> bookmark 本')
                     return_to_list(hwnd)
@@ -928,8 +938,15 @@ def run():
                     wait(rnd(0.7, 1.8))            # reload 後等 UI 穩定再點擊 FULL
                 if random.random() < 0.04:                # 偶然猶豫
                     d = rnd(0.3, 1.5); log('hesitate %.1fs' % d); wait(d)
-                if not click(hwnd, *CFG['full_attack']):
+                full_clicked = click(hwnd, *CFG['full_attack'])
+                if not full_clicked:
                     log('FULL 點不到 -> 等 %.1fs 後 F5 再試' % idle_refresh)
+                else:
+                    delay = refresh_rule.full_started(1)
+                    if delay is not None:
+                        log('全局規則 · FULL 後 %.1f 秒刷新一次' % delay)
+                if refresh_rule.pending:
+                    continue
                 # 每個技能／進場後都可能停住：等 5 秒仍然沒有轉回合，就 F5 一次，
                 # 下一輪會自動再點擊 FULL（包括入場 boss 動畫後第一次 FULL 點擊失敗的情況）。
                 wait_until = time.time() + idle_refresh

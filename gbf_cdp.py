@@ -39,6 +39,7 @@ from PIL import Image
 import cdp
 import gbf_config
 import gbf_runtime
+from battle_refresh import BattleRefresh
 from cdp_engine import policy
 from cdp_engine.idle import IdleWatch, IDLE_MAX_SECONDS, fingerprint
 from cdp_engine.targets import INTERACTABLE_JS
@@ -1939,7 +1940,11 @@ def run(dry=False):
                 log('battle screen not ready in 45s -> continue')
                 continue
             log('battle ready (TURN %s)' % st.get('turn'))
-            st = reload_and_wait_battle(45, allow_attack=True)
+            battle_url = st.get('url')
+            refresh_rule = BattleRefresh()
+            if refresh_rule.entered():
+                log('全局規則 · 入場 30% 機率刷新一次')
+                st = reload_and_wait_battle(45, allow_attack=True)
             if st and not st.get('ready'):
                 if attack_fallback():
                     if record_fallback():
@@ -1955,6 +1960,9 @@ def run(dry=False):
                 log('reload 之後戰鬥畫面未 ready -> continue')
                 continue
             turn0 = turn_number(st)
+            if battle_url and st.get('url') != battle_url:
+                log('全局規則 · 戰鬥頁面已切換，停止操作')
+                return
             if random.random() < 0.04:
                 d = rnd(0.3, 1.5)
                 log('hesitate %.1fs' % d)
@@ -1967,7 +1975,10 @@ def run(dry=False):
             broke = False
             to_list = True
             battle_start = time.time()
-            deadline = battle_start + CFG['battle_turn_wait']
+            delay = refresh_rule.full_started(turn0)
+            if delay is not None:
+                log('全局規則 · FULL 後 %.1f 秒刷新一次' % delay)
+            deadline = battle_start + max(CFG['battle_turn_wait'], (delay or 0) + 20)
             next_force = battle_start + CFG['anim_skip_after']
             interval = CFG['poll_min']
             polls = 0
@@ -1998,7 +2009,11 @@ def run(dry=False):
                         to_list = False
                         break
                 t2 = turn_number(st)
-                if t2 is not None and turn0 is not None and t2 != turn0:
+                if battle_url and st.get('url') != battle_url:
+                    log('全局規則 · 戰鬥頁面已切換，停止操作')
+                    return
+                if (t2 is not None and turn0 is not None and t2 != turn0
+                        and not refresh_rule.pending):
                     log('TURN %s -> %s（回合已轉換）' % (turn0, t2))
                     RT.stats(turn=str(t2))
                     broke = True
@@ -2011,12 +2026,16 @@ def run(dry=False):
                 # click_full）：reload 會把遊戲退回「等輸入」，不補按的話回合數字
                 # 永遠不會動，整場會空轉到 battle_turn_wait 逾時。
                 reason = None
-                if SKIP_CUTIN:
-                    reason = anim_skip_reason(st.get('cutin') or txt, anim_skips,
+                timed_refresh = False
+                if not st.get('dialog') and refresh_rule.due():
+                    reason = '全局規則 · TURN 1 FULL 後 10–15 秒刷新一次'
+                    timed_refresh = True
+                if SKIP_CUTIN and t2 == turn0:
+                    reason = reason or anim_skip_reason(st.get('cutin') or txt, anim_skips,
                                               time.time() - battle_start,
                                               time.time() >= next_force)
                 if reason:
-                    anim_skips += 1
+                    anim_skips += int(not timed_refresh)
                     next_force = time.time() + CFG['anim_skip_after']   # 重新上發條
                     log('長動畫跳過：%s -> reload（第 %d/%d 次）'
                         % (reason, anim_skips, CFG['anim_skip_max']))
@@ -2024,11 +2043,21 @@ def run(dry=False):
                     before_doc = document_token()
                     reload('skip long animation')
                     if before_doc is not None:
-                        wait_new_document(before_doc, 20.0)
+                        if not wait_new_document(before_doc, 20.0):
+                            log('全局規則 · 刷新未完成，停止操作')
+                            return
                     # reload 之後遊戲會停在「等輸入」的狀態。不在這裡補按一次 FULL，
                     # 回合數字就永遠不會動，整場會空轉到 battle_turn_wait 逾時 ——
                     # 這才是之前量到「變慢」的原因，不是 reload 本身貴。
                     st2 = wait_battle_ready(CFG['anim_skip_ready_wait'])
+                    if st2 and battle_url and st2.get('url') != battle_url:
+                        log('全局規則 · 刷新後戰鬥已切換，停止操作')
+                        return
+                    if st2 and turn_number(st2) != turn0:
+                        if not refresh_rule.pending:
+                            broke = True
+                            break
+                        continue
                     if st2 and click_full():
                         log('  reload 後補按 FULL（TURN %s），從 reload 起算 %.1fs'
                             % (st2.get('turn'), time.time() - t_reload))
@@ -2437,7 +2466,7 @@ def _wait_one_cycle_battle(timeout=45.0):
         interval = min(interval * CFG['poll_growth'], CFG['poll_max'])
 
 
-def _wait_one_cycle_turn2(timeout=None):
+def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
     """按 FULL AUTO 後等到回合數 >= 2；提前結算、非預期彈窗或超時都回 False。"""
     if timeout is None:
         timeout = CFG['battle_turn_wait']
@@ -2446,23 +2475,41 @@ def _wait_one_cycle_turn2(timeout=None):
     started = time.time()
     interval = CFG['poll_min']
     attack_sent = False
+    battle_url = None
     log('單次流程：等待 TURN 2；FULL 未啟動時最多補按一次攻擊')
     while True:
         check_stop()
         st = battle_state() or {}
         check_challenge(st)
         url = st.get('url') or ''
+        if battle_url is None:
+            battle_url = url
+        elif url != battle_url:
+            log('全局規則 · 戰鬥頁面已切換，停止操作')
+            return False
         if st.get('result') or (url and '#raid' not in url):
             log('！單次流程：TURN 2 前已離開戰鬥／出現結算（%s）-> 停止' % url[:100])
             return False
         t = turn_number(st)
-        if t is not None and t >= 2:
+        if (t is not None and t >= 2
+                and not (refresh_rule and refresh_rule.pending)):
             RT.stats(turn=str(t))
             return True
         if st.get('dialog') and time.time() - started > 0.8:
             log('！單次流程：等 TURN 2 時出現非預期彈窗 -> 停止（不按任何 OK）')
             return False
         now = time.time()
+        if refresh_rule and not st.get('dialog') and refresh_rule.due():
+            before = document_token()
+            reload('全局規則 · TURN 1 FULL 後 10–15 秒刷新一次')
+            if before is not None and not wait_new_document(before, 20.0):
+                return False
+            fresh = _wait_one_cycle_battle(45.0)
+            if not fresh or fresh.get('url') != url:
+                return False
+            if turn_number(fresh) == 1 and not click_one_cycle_full():
+                return False
+            continue
         if (not attack_sent and now - started >= 7
                 and t == 1 and st.get('attack') and not st.get('full_active')
                 and not st.get('dialog') and not st.get('cutin', '').strip()):
@@ -2833,11 +2880,24 @@ def _run_one_cycle_round(target):
     if not st:
         log('！單次流程：按 OK 後等不到 FULL 可用的戰鬥畫面 -> 停止（沒有按 FULL／撤退）')
         return '單次流程中止：等不到戰鬥畫面'
+    refresh_rule = BattleRefresh()
+    if refresh_rule.entered():
+        battle_url = st.get('url')
+        before = document_token()
+        reload('全局規則 · 入場 30% 機率刷新一次')
+        if before is not None and not wait_new_document(before, 20.0):
+            return '單次流程中止：等不到戰鬥畫面'
+        st = _wait_one_cycle_battle(45.0)
+        if not st or (battle_url and st.get('url') != battle_url):
+            return '單次流程中止：等不到戰鬥畫面'
     log('單次流程：戰鬥畫面 ready（TURN %s）-> 按 FULL AUTO，等 TURN 2' % st.get('turn'))
     if not click_one_cycle_full():
         log('！單次流程：按 FULL 前確認失敗 -> 停止（沒有開選單／撤退）')
         return '單次流程中止：找不到 FULL 按鈕'
-    if not _wait_one_cycle_turn2():
+    delay = refresh_rule.full_started(turn_number(st))
+    if delay is not None:
+        log('全局規則 · FULL 後 %.1f 秒刷新一次' % delay)
+    if not _wait_one_cycle_turn2(refresh_rule=refresh_rule):
         log('！單次流程：未到 TURN 2（提前結算／超時／非預期畫面）-> 不開選單撤退，停止')
         return '單次流程中止：未到 TURN 2'
     check_stop()

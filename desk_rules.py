@@ -83,6 +83,7 @@ def protection_rules(kind, options, *, backend, minutes, preset=None, cfg=None):
     """Describe protections used by this run; never change their settings."""
     rows = []
     if kind in ("join", "preset"):
+        rows.append(("全局戰鬥刷新", "進本後 30% 機率刷新 1 次；TURN 1 FULL 後隨機 10–15 秒刷新 1 次"))
         rows.append(("靜止刷新", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒 · 畫面變化後重新計時"))
         if kind == "preset":
             if cfg is None:
