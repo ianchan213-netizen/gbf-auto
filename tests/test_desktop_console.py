@@ -1,4 +1,4 @@
-"""Desktop integration with the Web UI runtime. No display or browser required."""
+"""Desktop runtime and legacy settings tests. No display or browser required."""
 
 import json
 import tempfile
@@ -238,7 +238,7 @@ class DesktopControlTests(unittest.TestCase):
             )
         self.assertNotIn("next", [call.args[0] for call in read.call_args_list])
 
-    def test_webui_cleanup_interval(self):
+    def test_cleanup_interval(self):
         for interval, expected in ((0, 1), (1, 4), (3, 2)):
             cfg = session.Config(
                 panel.Current(), maximum=4, cleanup=True, unclaimed_every=interval

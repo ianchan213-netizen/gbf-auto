@@ -33,12 +33,11 @@ jobs:
         with:
           node-version: "22"
       - name: Install offline test dependencies
-        run: python -m pip install "numpy>=1.26,<3" "Pillow>=10.4,<14"
+        run: python -m pip install "numpy>=1.26,<3" "Pillow>=10.4,<14" "opencc-python-reimplemented==0.1.7"
       - name: Python regression tests
         run: python -m unittest discover -s tests -v
       - name: CDP page checks
         run: |
-          node --check webui/app.js
           node tests/test_cdp_page.js
 
   windows-offline:
@@ -54,13 +53,11 @@ jobs:
         with:
           node-version: "22"
       - name: Install offline dependencies
-        run: python -m pip install "numpy>=1.26,<3" "Pillow>=10.4,<14"
+        run: python -m pip install "numpy>=1.26,<3" "Pillow>=10.4,<14" "opencc-python-reimplemented==0.1.7"
       - name: Compile and test
         run: |
           python -m compileall -q .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -q
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --check webui/app.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/test_cdp_page.js

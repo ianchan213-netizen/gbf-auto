@@ -1,6 +1,6 @@
 # GBF 自動刷本 —— CDP 版（不搶滑鼠）
 
-本頁說明從 [gbf-cdp 9a63174](https://github.com/ianchan213-netizen/gbf-cdp/tree/9a63174381e047dd46439b06fe233e8baecc1d09) 收入的網頁控制台與 CDP 命令列。文中的「舊版」指前台腳本。桌面版請見 [Raid Desk](RAID_DESK.md)。請勿同時啟動多個入口。
+本頁說明從 [gbf-cdp 9a63174](https://github.com/ianchan213-netizen/gbf-cdp/tree/9a63174381e047dd46439b06fe233e8baecc1d09) 收入的CDP 命令列。文中的「舊版」指前台腳本。桌面版請見 [Raid Desk](RAID_DESK.md)。請勿同時啟動多個入口。
 
 ## 這個版本為什麼不會搶你的滑鼠
 
@@ -75,183 +75,10 @@ python gbf_cdp.py --max-battles 1
 python gbf_cdp.py --no-skip-cutin
 ```
 
-## 控制台（Web UI）
+## 桌面入口
 
-不想記參數、想邊看日誌邊調的話，用控制台：
-
-```bat
-:: 推薦：雙擊 GBF控制台.vbs（完全不會出現 console 視窗）
-:: 或雙擊 GBF.bat web（短暫閃一下 cmd 視窗就自動消失）
-:: 或者直接跑：
-python gbf_webui.py
-```
-
-伺服器只綁 `127.0.0.1`，啟動時會把帶**隨機權杖**的網址自動開在瀏覽器，也會寫進
-`webui_url.txt`（分頁不小心關掉時可以再複製回來）。直接跑 `python gbf_webui.py`
-還會在 console 印出：
-
-```
-====================================================================
- GBF 控制台
-   網址：http://127.0.0.1:8760/?t=<隨機權杖>
-   （這條網址帶有存取權杖，等於本機控制權，請不要貼給別人）
-   停止伺服器：Ctrl+C
-====================================================================
-```
-
-![控制台狀態頁](webui/shots/status.png)
-
-> 用 `GBF.bat web`／`GBF控制台.vbs` 啟動時是背景的 `pythonw.exe`，**沒有 console
-> 視窗**；要關掉整個控制台，請按網頁右上角的「**結束控制台**」（正在跑的工作會先立即
-> 停止），或到工作管理員結束 `pythonw.exe`。
->
-> 如果雙擊 `.bat`／`.vbs` 跳出「**打開文件 - 安全警告**」：
-> - 一般是 Windows 對「從網路下載的檔案」加的 Mark-of-the-Web。對下載的 zip 先右鍵 →
->   內容 → 解除封鎖再解壓，或在此資料夾的 PowerShell 執行
->   `Get-ChildItem -Recurse -File | Unblock-File`。
-> - **在 DeepSeek Harness 的 `default-workspace` 裡**：整個資料夾被 sandbox 標成
->   `Mandatory Label\Low Mandatory Level`，Windows 會把裡面雙擊的 `.bat`／`.vbs`
->   當成 Internet zone（沒有 Zone.Identifier，`Unblock-File` 也無效）。請用桌面的
->   **「GBF 控制台」捷徑**（直接跑 `pythonw.exe "gbf_webui.py"`，不經過 workspace
->   裡的腳本），或把 repo 移到一般（非 Low integrity）資料夾。
-
-| 頁面 | 內容 |
-|---|---|
-| 控制 | 開始／安全停止／立即停止／暫停、單次／循環流程「執行一輪／循環執行」、救援設定 1／2／3／4、執行選項、即時狀態（階段、救援設定、場數、回合、候選卡、輪詢次數、innerText 次數、長動畫跳過、休息倒數、最近動作／錯誤、Chrome 連線）、停止現場、最近 20 筆動作 |
-| 日誌 | SSE 即時日誌（搜尋、級別過濾、自動捲動、下載 log、搜尋整份 log 檔、插入標記） |
-| 設定 | 47 個設定欄位（依分組、校準用的座標收在「進階」折疊區）、儲存／還原預設／匯出／匯入 JSON |
-| 說明 | 注意事項與快捷提示 |
-
-![控制台日誌頁](webui/shots/log.png)
-![控制台設定頁](webui/shots/config.png)
-
-控制台背景使用本地圖檔 `webui/bg.png`：全頁固定背景上疊一層暗色漸層，卡片改用半透明
-深色玻璃底＋背板模糊（`backdrop-filter`），並提高內文與輔助文字的對比，讓圖在卡片外
-與卡片背後隱約可見，但不會擋字。圖片只經 `/static/bg.png` 由本機提供，沒有外部資源。
-
-**「安全停止」與「立即停止」的差別**：
-
-| 按鈕 | 行為 |
-|---|---|
-| 安全停止 | 這一輪做完，先回到「救援依頼一覧」再收尾（不會多留一件未確認バトル） |
-| 立即停止 | 立刻中斷目前的等待（包含 175～200 秒的「最大3つ」休息），不再送出任何輸入，但仍走完整 shutdown |
-
-「暫停」＝下一輪迴圈起不再送出新的輸入，連線與 Chrome 都保留，按「繼續」就恢復。
-
-### 救援設定 1／2／3／4
-
-在控制頁的「執行選項 → 救援設定」選 1、2、3 或 4，再按開始（執行中不能切換；
-命令列版可用 `--assist-preset 1|2|3|4`）。
-
-| 救援設定 | 選卡規則 |
-|---|---|
-| **1** | **更新完成後，第一張卡直接進**：不看 Raid 名稱、HP、人數，不排序、不逐頁掃描。快速輪詢只在名單更新後才接受新卡，避免點到更新前的舊卡。 |
-| **2／3／4** | 各自使用自己的 Raid 名稱（全形／半形字母數字用 NFKC 正規化後比對，例如設定 `…HL` 可對到列表的 `…ＨＬ`）；HP 門檻以 6 人 raid 為基準、按 `.prt-flees-in` 的 `N/M` 容量換算（實測有 `/6`、`/18`、`/30`；30 人時上限 10、20 人，18 人時 6、12 人）：`≤ 2/6 → HP ≥50`、`≤ 4/6 → HP ≥70`、未滿員其餘 `HP ≥90`，**滿員（count ≥ 上限）跳過**；目前 1 人參戰且 `HP ≥90` 優先；掃到底再決定。 |
-
-四種救援設定的戰鬥流程都一樣：目前隊伍進場 → サポーター OK → FULL AUTO。
-更新按鈕、回列表、清未確認、休息與長動畫跳過也都沒有改。設定 1 只是把原本
-更新後的固定等待與掃描換成輕量快速路徑；遊戲自己的刷新冷卻與網路時間仍然存在。
-
-控制頁「執行選項」的所有欄位（救援設定、各勾選項、最多場數、debug port、列表 URL）
-與單次／循環流程的「目標網址」會自動記在瀏覽器的 `localStorage`，重新整理或下次開啟
-控制台會還原；按「開始」或單次／循環按鈕時也會再存一次。這個記憶只屬於同一個瀏覽器
-與同一個控制台網址（含 port）；換 port、換瀏覽器或清除站點資料就不會沿用。
-
-### 單次／循環流程（一鍵：進場 → FULL AUTO 到 TURN 2 → 撤退 → Next）
-
-控制頁「單次／循環流程」卡片有 **「執行一輪」** 與 **「循環執行」** 兩個按鈕，上方
-「目標網址」預設帶入 `https://game.granbluefantasy.jp/#quest/supporter/104061/3`，可自行
-改成其他 `https://game.granbluefantasy.jp/#quest/supporter/<關卡ID>/<難度>`（兩個 ID 都要是數字；
-不接受其他 host／http／query）。改好會和其他控制頁選項一起記住。每一輪做：
-
-1. 先清空目前分頁，再重新開啟目標網址（避免舊頁面殘留）
-2. 確認目標網址且畫面有「サポーター」才按目標關卡的 OK
-   （由網址推導 `.btn-usual-ok[data-quest-id="<關卡ID>"][data-type-id="<難度>"]`，不用通用 OK／座標猜）
-3. 戰鬥 URL 且 `.btn-auto` 可用 → 再確認一次 ready／TURN 才按 FULL AUTO，不用座標備援
-4. 保持 FULL AUTO，等到戰鬥畫面的 TURN ≥ 2 才繼續；提前結算、超時或出現非預期彈窗就
-   停止，不會開選單撤退
-5. 看到 TURN 2 後 **`Page.reload` 停掉 FULL AUTO**，等回到可操作的 TURN ≥ 2 戰鬥畫面；
-   reload 後若 menu 第一次點擊沒打開，會等它可點時重試（最多 30 秒）
-6. 點右上角 menu → 點可見的 `.btn-withdrow` → 實測 quest 的撤退確認是
-   `.pop-usual.pop-result-withdraw`（文字「撤退確認」「撤退した場合、…」），才按一次
-   彈窗內的 `.btn-usual-ok`；其他彈窗一律不按
-7. 實測確認撤退後 URL 仍是 `#raid/...`，但戰鬥 DOM 會切成
-   `.prt-command-end.retire`（有 `.btn-result`）；看到這個就當撤退完成，不用等 URL 變走
-8. 等 `.prt-command-end.retire .btn-result` 真的可點 —— 實測它就是畫面右側的
-   「**Next ▶**」（按鈕本身沒有文字，不能用文字找）—— **按一次**，再等 URL 變成 GBF 的
-   結果畫面 `#result/...`（實測立即是 `#result/<raid id>`，載入後變成
-   `#result/empty/<raid id>`）。只按這一顆、只按一次；等不到可點的 Next，或按了之後
-   等不到結果畫面，都中止，不補點也不改點別的東西
-9. 循環模式：按完 Next 到結果畫面後，**直接回到同一個目標 supporter 網址**（第 1 步）
-   繼續下一輪。若回到目標網址後等不到サポーター、找不到 OK 或等不到 FULL 可用的
-   戰鬥畫面（即進場尚未觸發），才開啟 `https://game.granbluefantasy.jp/#result/empty/2093624658`
-   重設後重試，**一直重複到真的再次進 boss 為止**。次數不固定，按「安全停止／立即停止」可中止重試。
-
-「執行一輪」只做一次，按完 Next 停在結果畫面（不再開舊結果連結）；「循環執行」每輪
-按完 Next 到結果畫面後，直接回目標 supporter 網址進下一輪，成功進到戰鬥才跑下一輪。
-循環中按 **「安全停止」** 會等目前這一輪走到 TURN 2、撤退完、按完 Next 才停；按
-**「立即停止」** 則立刻中止等待。任何一輪出現不確定的畫面就停止整個循環，不會盲目進下一輪。
-
-安全限制：
-
-- 與「開始」共用同一個執行鎖，跑本中按不到；開始前用 strict probe 檢查，頁面是
-  戰鬥／結算、有彈窗、不是 GBF 分頁或 probe 讀取失敗都會拒絕，避免把正在打的戰鬥
-  導航掉，也不把「讀不到」當成「不在戰鬥」
-- 畫面上任何一步不確定就停手：等不到サポーター、找不到目標關卡的 OK、等不到 FULL、
-  等不到 TURN 2、找不到可點的撤退、等不到真正的撤退確認彈窗、等不到撤退完成畫面的
-  Next 或按下 Next 後等不到結果畫面，或出現其他彈窗，都不會盲目補點，也不會用座標
-  fallback 或通用 OK 去猜；menu 被動畫遮罩（`active-mask`）擋住時只會在按鈕再次可點時重試
-- 不執行開場清未確認、不進入正常刷本迴圈，也不沿用控制頁的 `dry run` 等選項
-- 「立即停止」會立刻中止等待；「安全停止」會讓這個短流程做完目前這一輪，避免停在戰鬥中
-- 這個按鈕會實際進場並撤退（可能消耗 AP、放棄該場獎勵），由使用者自己按
-
-### 安全性
-
-- 只綁 `127.0.0.1`，不對外網開放
-- 每次啟動一組隨機 token，`/api/*` 全部要帶（除錯可以用 `--token` 固定）
-- 另外檢查 `Host` 標頭（擋 DNS rebinding）與 POST 的 `Origin`（擋跨站請求）
-- **沒有新增任何 pip 套件**：`http.server` + SSE；前端是純 HTML／CSS／vanilla JS，
-  **沒有任何 CDN 或外部資源**，可以完全離線使用
-- 完整 API 契約：[`webui/API.md`](webui/API.md)
-
-### 控制台自己的參數
-
-```bat
-python gbf_webui.py --port 9000        :: 換 port（被占用會自動往下找）
-python gbf_webui.py --no-browser       :: 不要自動開瀏覽器
-python gbf_webui.py --config D:\gbf-config.json
-python gbf_webui.py --verbose          :: 印出每個 HTTP 請求
-```
-
-> 一個 port 只會給一個控制台綁。已經有控制台在跑時，再開第二個會自動往下找
-> （例如 8760 → 8761），不會兩台一起綁同一個 port。舊版在 Windows 上因為
-> `SO_REUSEADDR` 允許兩個 console 共用同一個 port，瀏覽器可能被送到 token 不同的
-> 那一台而看到 401；現在已改成每個 port 只准一個 console 綁。
-
-> 控制台不會替你決定要不要開 Chrome：按「開始」之後走的是與命令列版**完全相同**的
-> `gbf_cdp.run_session()`，參數也一一對應。
-
-### 第一次使用（別人下載也一樣）
-
-這份 repo **不含任何人的登入狀態**（`chrome-profile/`、`config.json`、log、截圖全部不納入 git）。
-別人下載後第一次跑，流程是：
-
-1. 雙擊 `GBF.bat web` → 瀏覽器開控制台。
-2. 按「開始」→ 自動開一個帶 `chrome-profile/` 的 Chrome。**第一次會停在登入畫面**，
-   控制台階段顯示「**需要手動登入**」並結束（不是「正常結束」也不是錯誤）——
-   在那個 Chrome 視窗登入一次即可。
-3. 登入後，**手動開一次「救援依頼一覧」**，再按「開始」。
-
-之後就不用再登入了。回列表的網址會依序找：`--list-url`／控制台的「列表 URL」欄位 →
-書籤「本」→ 啟動時那一頁 → 設定裡的「**後備列表網址**」
-（預設 `https://game.granbluefantasy.jp/#quest/assist`）—— 所以全新的人也不會卡在
-「不是列表頁 → 沒有列表 URL → 永遠回不去」的空轉。
-
-⚠️ **救援設定 2／3／4 各自的「Raid 名稱」要對得上**：預設 2 是 `邂逅、黒銀の翼HL`、
-3 是 `禁望：ナロフィルミダス`、4 是 `シエテＨＬ`（比對會做全形／半形正規化，設定的
-`HL` 也對得上列表的 `ＨＬ`）。名字對不上時列表上就找不到候選 ——
-日誌會連續印「沒有可打的候選」並列出它**實際看到的名字**，到「設定 → 目標」改對應的
-「救援設定 N Raid 名稱」即可。救援設定 1 完全不看名稱，不需要改這一項。
+執行 `GBF.bat` 開啟 Raid Desk。救援設定、單次及循環流程的操作說明見 [Raid Desk](RAID_DESK.md)。
+CDP 命令列可用 `GBF.bat cdp --help` 查看參數。使用前請先登入專用 Chrome，並確認遊戲狀態。
 
 ## ⚠️ 兩個一定要知道的實測限制
 
@@ -521,8 +348,7 @@ CDP 回應時每 0.05 秒檢查一次取消事件；收到「立即停止」後�
 | 全新 profile 沒有登入狀態，停在登入畫面 | 程式有停手，但 UI 的結束原因只寫「正常結束」，看不出是在等人 | 結束原因＝「**需要手動登入一次**…」、階段＝`needs_login`（`NeedsLogin` 例外，不會被當成錯誤重試 8 次） |
 | 打的不是該救援設定設定的 Raid 名稱 → 一張候選都找不到 | 一直刷新，沒有明顯原因 | 每一輪印出「設定的 Raid 名稱（救援設定 N）＝…」與「**實際看到的名稱：…**」，連續 3／10／30 輪再加一句叫你去改對應設定；`view` 那行也帶上名稱了 |
 
-另外 `python gbf_webui.py` 直接跑而沒裝 numpy／Pillow 時，本來會是一段 traceback，
-現在是一句中文說明＋`pip install` 指令。
+執行前請先安裝 requirements.txt 中的依賴。
 
 測試：`FreshUserTests` 10 項（離線，包含「模擬全新使用者不會再空轉」）。
 
@@ -587,19 +413,13 @@ full-auto 的自動召喚／技能有時動畫很長。偵測到 cut-in 就會 `
 | `cdp_engine/` | 共用傳輸、規則、按鈕檢查及控制台 TURN 樣本。啟動時請保留整個資料夾。 |
 | `gbf_runtime.py` | 執行期狀態匯流排：日誌 ring buffer／訂閱、階段與統計、可中斷的等待、log 輪替 |
 | `gbf_config.py` | 設定的唯一真相來源：預設值、schema（UI 設定頁靠它渲染）、驗證、`config.json` 讀寫 |
-| `gbf_webui.py` | 控制台伺服器（`http.server` + SSE + token 驗證），**零新增 pip 套件** |
-| `webui/` | 控制台前端（`index.html`／`app.js`／`style.css`／`bg.png`）與 API 契約 `API.md` |
 | `cdp_engine/ref_turn1.png` | TURN 標籤模板（後備用；主流程已改用 DOM 讀回合） |
 | `chrome-profile/` | 獨立 Chrome profile（登入狀態；不納入 git） |
 | `GBF.bat cdp` | 入口（命令列版） |
-| `GBF.bat web` | 入口（控制台版；用 `pythonw` 背景啟動、自動開瀏覽器，不保留 console 視窗） |
-| `GBF控制台.vbs` | 無視窗啟動器：用隱藏視窗執行上面的 bat，連 cmd 閃一下都不會 |
 | `config.json` | 你改過的設定（不納入 git） |
 | `tests/test_cdp.py` | 控制台核心離線測試（假 WebSocket server，不需要 Chrome 和遊戲；含 10 個「全新使用者」） |
-| `tests/test_webui.py` | 網頁介面離線測試（真的起一個 localhost 伺服器來打） |
 | `tests/live_selftest.py` | 真實 Chrome 整合測試（headless／`--headed` 離屏） |
 | `tests/live_probe.py` | 真實 Chrome 驗證 `PROBE_JS` 的語法與行為（本機沒有 node，只能這樣驗） |
-| `tests/live_webui.py` | 真實 Chrome 驗證控制台（headless、走真的 REST／SSE／前端渲染） |
 | `tests/live_one_cycle.py` | 真實 Chrome + 假 GBF 頁面跑完整「進場→FULL→撤退→Next」單次與兩輪循環點擊流程 |
 
 ## 測試
@@ -609,12 +429,9 @@ python -m unittest discover -s tests -v    :: 離線，172 項（117 + 55）
 python tests/live_selftest.py              :: 真 Chrome，headless（26 項）
 python tests/live_selftest.py --headed     :: 真 Chrome，真窗（放到螢幕外）
 python tests/live_probe.py                 :: 真 Chrome，驗 PROBE_JS、R1 誘餌與救援設定切換（38 項）
-python tests/live_webui.py                 :: 真 Chrome，驗控制台、救援設定、單次／循環按鈕、可改網址與選項記憶（51 項）
-python tests/live_webui.py --shots         :: 同上，額外把四個分頁截圖存到 temp
 python tests/live_one_cycle.py             :: 真 Chrome，用本地假頁面跑完整單次＋兩輪循環流程（含 TURN 2 reload、確認彈窗與 Next，15 項）
 ```
 
-`live_webui` 實測 **51/51** 全過，包括：頁面載入且**沒有任何 JS 例外或 console error**、
 SSE 顯示已連線、後端 `RT.emit()` 的日誌即時出現在日誌頁、後端數字（場數／回合／輪詢
 次數／Chrome port）即時反映到前端、閒置與執行中的按鈕 disable 狀態都對、設定頁渲染出
 全部 47 個欄位（含「進階」折疊區）、休息倒數以 `mm:ss` 顯示、未知階段照樣顯示不爆、

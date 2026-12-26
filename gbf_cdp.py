@@ -164,7 +164,7 @@ TRAIL = deque(maxlen=40)
 
 
 def log(*a):
-    """印到 console，同時寫進日誌檔（由 RT 負責）並推給 Web UI。"""
+    """印到 console，同時寫進日誌檔（由 RT 負責）並更新執行狀態。"""
     text = ' '.join(str(x) for x in a)
     line = time.strftime('%H:%M:%S') + ' ' + text
     print(line, flush=True)
@@ -2774,7 +2774,7 @@ def _run_one_cycle_round(target):
     return '單次流程中止：確認後仍未離開戰鬥'
 
 
-# ===================== 一次完整的執行（CLI 與 Web UI 共用）=====================
+# ===================== 一次完整的執行（CLI 與桌面版共用）=====================
 SESSION_DEFAULTS = {
     'port': None, 'chrome': None, 'profile_dir': None, 'url': None,
     'list_url': None, 'no_launch': False, 'launch_timeout': 45.0,
@@ -2814,7 +2814,7 @@ from run_lock import exclusive_input, InputBusy
 
 @exclusive_input
 def run_session(opts=None, *, initialized=False):
-    """跑一次完整的自動刷本（命令列與 Web UI 共用的入口）。回傳結束原因字串。
+    """跑一次完整的自動刷本（命令列與桌面版共用的入口）。回傳結束原因字串。
 
     所有例外都會在這裡被收斂成「安全停止 + 案發現場」，不會丟回 UI 的執行緒
     —— UI 需要的是「結束原因」，不是 traceback。

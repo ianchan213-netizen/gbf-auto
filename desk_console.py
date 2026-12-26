@@ -1,4 +1,4 @@
-"""Local desktop views over the same bounded runtime used by the Web UI."""
+"""Local desktop views over the shared bounded runtime."""
 from __future__ import annotations
 
 from desk_theme import Palette as C, FONT_FAMILY
@@ -67,7 +67,7 @@ def read_settings(path, existing, *, allow_web=False):
         return validate(data.get("values")), "桌面设置"
     if not allow_web:
         raise ValueError("本地设置格式不匹配")
-    # Web UI exports a flat object. Its on-disk config wraps it in values.
+    # Legacy Web UI exports may be flat or wrapped in values.
     source = data.get("values", data)
     if not isinstance(source, dict):
         raise TypeError("Web UI 配置格式不匹配")

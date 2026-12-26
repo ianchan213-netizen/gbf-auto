@@ -1,4 +1,4 @@
-"""Stateless rules shared by desktop, CLI and Web UI. No browser or configuration I/O."""
+"""Stateless rules shared by desktop and CLI. No browser or configuration I/O."""
 
 import re
 import unicodedata

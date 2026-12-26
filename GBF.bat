@@ -4,12 +4,10 @@ chcp 65001 >nul
 cd /d "%~dp0"
 if "%~1"=="" goto desk
 if /i "%~1"=="desk" goto desk
-if /i "%~1"=="web" goto web
-if /i "%~1"=="web-hidden" goto web
 if /i "%~1"=="cdp" goto cdp
 if /i "%~1"=="desktop-cli" goto desktopcli
 if /i "%~1"=="build" goto build
-echo Usage: GBF.bat [desk ^| web ^| cdp ^| desktop-cli ^| build]
+echo Usage: GBF.bat [desk ^| cdp ^| desktop-cli ^| build]
 exit /b 1
 
 :desk
@@ -49,9 +47,6 @@ echo Raid Desk could not start. Check Python 3.12 x64 with Tk and the messages a
 pause
 exit /b 1
 
-:web
-set "ENTRY=gbf_webui.py"
-goto python
 :cdp
 set "ENTRY=gbf_cdp.py"
 goto python
@@ -82,7 +77,6 @@ if not defined PYCMD (
   pause
   exit /b 1
 )
-if /i "%~1"=="web-hidden" goto hidden
 set "ARGS="
 shift
 :collect_args
@@ -93,15 +87,6 @@ goto collect_args
 :launch
 %PYCMD% "%ENTRY%" %ARGS%
 exit /b %errorlevel%
-:hidden
-if "%PYCMD%"=="py -3" (
-  start "" pyw -3 "%ENTRY%"
-) else if "%PYCMD%"=="python" (
-  start "" pythonw "%ENTRY%"
-) else (
-  for %%P in ("%PYCMD%") do start "" "%%~dpPpythonw.exe" "%ENTRY%"
-)
-exit /b 0
 :build
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0packaging\build-windows.ps1"
 exit /b %errorlevel%
