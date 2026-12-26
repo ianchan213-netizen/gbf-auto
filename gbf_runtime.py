@@ -120,6 +120,8 @@ class Runtime(object):
             'max_battles': 0,
             'turn': None,
             'candidate': None,
+            'active_target': None,
+            'active_action': None,
             'cards_seen': 0,
             'no_candidate_streak': 0,
             'polls_last': 0,

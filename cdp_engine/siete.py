@@ -165,6 +165,9 @@ class CurrentFinder(Siete):
         state = panel.wait_list(self.page)
         self.target = panel.Target.read(state)
         using_water = self.target.use_water(self.opts.game)
+        if self.page.runtime:
+            self.page.runtime.stats(active_target=self.target.label,
+                                    active_action="水隊 Set A / READY" if using_water else "目前隊伍 FULL")
         if using_water:
             water.reference()
         action = "核对水大巴 Set A 和 READY" if using_water else "沿用当前队伍 FULL"

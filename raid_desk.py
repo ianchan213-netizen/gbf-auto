@@ -45,6 +45,11 @@ from siete_session import WINDOW, SieteOptions, SieteSession
 from windows_local import Desktop, dpi_aware
 
 
+class SimulatedVerification(VerificationRequired):
+    def __init__(self):
+        Unsafe.__init__(self, "模擬驗證提示 · 已要求立即停止，請確認執行已結束。")
+
+
 @dataclass(frozen=True)
 class Foreground:
     english: Options
@@ -256,6 +261,10 @@ class Desk(ConsoleViews):
         self.status_tab = tk.Frame(self.tabs, bg=C.BG)
         self.tabs.add(self.status_tab, text="狀態")
         self.status_view = StatusView(self.status_tab)
+        from desk_rules import RulesView
+        self.rules_tab = tk.Frame(self.tabs, bg=C.BG)
+        self.tabs.add(self.rules_tab, text="運行規則")
+        self.rules_view = RulesView(self.rules_tab, self.simulate_verification)
         from desk_presets import PresetEditor
         self.preset_tab = tk.Frame(self.tabs, bg=C.BG)
         self.tabs.add(self.preset_tab, text="救援設置")
@@ -706,6 +715,25 @@ class Desk(ConsoleViews):
         if self.thread:
             self.runtime.request_stop("now")
 
+    def simulate_verification(self):
+        if not self.thread or not self.runtime.running or self.runtime.stop_requested:
+            return
+        # Use the same alert presentation as a real verification stop.
+        self.bus.put(SimulatedVerification())
+        self.runtime.request_stop("now")
+
+    def show_simulated_challenge(self):
+        import tkinter as tk
+        from tkinter import ttk
+
+        window = tk.Toplevel(self.root)
+        window.title("本機驗證模擬")
+        window.transient(self.root)
+        ttk.Label(window, text="模擬驗證碼 · 僅供停止測試").pack(padx=24, pady=(18, 6))
+        ttk.Label(window, text="DEMO 1234", font=(FONT_FAMILY, 18, "bold")).pack(pady=8)
+        ttk.Label(window, text="請查看控制台狀態，確認流程已停止。").pack(padx=24, pady=6)
+        ttk.Button(window, text="關閉", command=window.destroy).pack(pady=(6, 18))
+
     def update_summary(self):
         rt = self.runtime
         limit = rt.stats_get("max_battles", 0)
@@ -848,9 +876,14 @@ class Desk(ConsoleViews):
         self.finished = False
         self.preset_running = kind == "preset"
         self.running_cdp = self.preset_running or (kind == "join" and isinstance(opts, cdp_session.Config))
-        self.runtime.session_start(
-            {"max_battles": opts.get("_maximum", 0) if kind == "preset" else (opts.maximum if isinstance(opts, cdp_session.Config) else 0), "assist_preset": opts.get("assist_preset") if kind == "preset" else None}
-        )
+        from desk_rules import run_rules
+        rules = run_rules(kind, opts, minutes=mins, backend=self.backend.get(),
+                          preset=opts if kind == "preset" else None)
+        self.runtime.session_start({
+            "max_battles": opts.get("_maximum", 0) if kind == "preset" else (opts.maximum if isinstance(opts, cdp_session.Config) else 0),
+            "assist_preset": opts.get("preset") if kind == "preset" else None,
+            "rules": rules,
+        })
         self.pause_btn.configure(text=trad("暂停"))
         self.thread = threading.Thread(
             target=self.worker, args=(kind, opts, path), daemon=True
@@ -896,7 +929,7 @@ class Desk(ConsoleViews):
                     "one_cycle_url": options["one_cycle_url"],
                     "skip_cutin": options["_skip_cutin"],
                     "max_battles": options["_maximum"],
-                })
+                }, initialized=True)
                 emit(reason)
                 return
             if kind in ("join", "timer"):
@@ -1023,6 +1056,8 @@ class Desk(ConsoleViews):
                 self.append(str(msg))
                 self.root.bell()
                 alert_async()
+                if isinstance(msg, SimulatedVerification):
+                    self.show_simulated_challenge()
                 continue
             if self.alert:
                 continue
@@ -1057,6 +1092,8 @@ class Desk(ConsoleViews):
             self.timing.set(mmss(self.clock.elapsed()))
         if self.tabs.select() == str(self.status_tab):
             self.status_view.update(self.runtime.snapshot())
+        if self.tabs.select() == str(self.rules_tab):
+            self.rules_view.update(self.runtime.snapshot())
         self.update_summary()
         self.root.after(100, self.tick)
 

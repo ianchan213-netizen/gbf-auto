@@ -2813,7 +2813,7 @@ def session_options(values=None):
 from run_lock import exclusive_input, InputBusy
 
 @exclusive_input
-def run_session(opts=None):
+def run_session(opts=None, *, initialized=False):
     """跑一次完整的自動刷本（命令列與 Web UI 共用的入口）。回傳結束原因字串。
 
     所有例外都會在這裡被收斂成「安全停止 + 案發現場」，不會丟回 UI 的執行緒
@@ -2839,15 +2839,20 @@ def run_session(opts=None):
     KEEP_CHROME = o['keep_chrome']
     MAX_BATTLES = o['max_battles']
     CFG['notify_popup'] = o['notify']
-    RT.clear_stop()
-    RT.set_options(o)
-    RT.session_start(o)
+    if initialized:
+        # Raid Desk owns the session and may already have requested a stop.
+        RT.set_options({**o, "rules": RT.snapshot()["options"].get("rules", [])})
+    else:
+        RT.clear_stop()
+        RT.set_options(o)
+        RT.session_start(o)
     profile = o['profile_dir'] or os.path.join(HERE, 'chrome-profile')
     reason = '正常結束'
     abnormal = False        # 非使用者意願的結束（例外、驗證頁、連線失效）→ phase=error
     end_phase = None        # 有指定就用它（例如 needs_login），否則照 abnormal 決定
     set_phase('chrome')
     try:
+        check_stop()
         PORT = ensure_chrome(o)
         RT.set_chrome(port=PORT, profile=profile, connected=False)
         bind(PORT)
