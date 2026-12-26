@@ -2,6 +2,37 @@
 
 from desk_language import trad
 from desk_theme import Palette as C
+from cdp_engine.idle import IDLE_MIN_SECONDS, IDLE_MAX_SECONDS
+import time
+
+
+def idle_line(stats, *, running, now=None):
+    sample = stats.get("idle_observation") if running else None
+    if not sample:
+        return "靜止監測 · 目前未計時"
+    now = time.monotonic() if now is None else now
+    elapsed = max(0, now - sample["since"])
+    limit = sample["limit"]
+    return (f"靜止監測 · 門檻 {limit:.1f} 秒 · 已過 {elapsed:.1f} 秒"
+            f" · 剩餘 {max(0, limit - elapsed):.1f} 秒")
+
+
+def observation_lines(stats, *, now=None):
+    now = time.monotonic() if now is None else now
+    wait = stats.get("wait_observation")
+    click = stats.get("click_observation")
+    if wait and wait.get("status") == "waiting":
+        remaining = max(0, wait["seconds"] - (now - wait["started"]))
+        delay = f'等待中 · 本次 {wait["seconds"]:.3f} 秒 · 剩餘 {remaining:.3f} 秒'
+    elif wait:
+        delay = f'上次等待 · 設定 {wait["seconds"]:.3f} 秒 · 經過 {wait.get("elapsed", 0):.3f} 秒'
+    else:
+        delay = "尚無等待紀錄"
+    if click:
+        offset = f'上次點擊偏移 · X {click["dx"]:+g} / Y {click["dy"]:+g} px · 範圍 ±{click["radius"]} px'
+    else:
+        offset = "尚無點擊紀錄"
+    return delay, offset
 
 
 def run_rules(kind, options, *, minutes, backend, preset=None):
@@ -44,16 +75,65 @@ def run_rules(kind, options, *, minutes, backend, preset=None):
     return rows
 
 
+def protection_rules(kind, options, *, backend, minutes, preset=None):
+    """Describe protections used by this run; never change their settings."""
+    rows = []
+    if kind in ("join", "preset", "preview", "watch"):
+        rows.extend([
+            ("驗證提示", "偵測後停止並提醒，需手動重新啟動"),
+            ("頁面確認", "無法確認遊戲頁面或出現不明提示時停止"),
+        ])
+    if kind in ("join", "preset"):
+        rows.append(("時間上限", f"{minutes} 分鐘"))
+        limit = (preset or {}).get("_maximum", getattr(options, "maximum", 0))
+        rows.append(("場數上限", str(limit) if limit else "不限"))
+        rows.append(("立即停止", "F8 或立即停止會中止後續工具操作；遊戲 FULL 可能繼續"))
+        rows.append(("靜止刷新門檻", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒，每次狀態變更後重新計時"))
+    game = getattr(options, "game", options)
+    bounds = getattr(game, "max3_rest", None)
+    if bounds is None and hasattr(game, "japanese"):
+        bounds = game.japanese.max3_rest
+    if kind in ("join", "preview") and bounds:
+        rows.append(("三場上限等待", f"{bounds[0]}–{bounds[1]} 秒"))
+    if kind == "join" and backend == "cdp":
+        rows.extend([
+            ("入場確認", "點擊前重新核對頁面；入場結果不明時不重送"),
+            ("異常恢復", "可恢復的異常最多嘗試一次，核實完成一場後重設"),
+            ("安全停止", "下次選房前停止，已送出的入場請求仍需核對"),
+        ])
+        if hasattr(options, "unclaimed_every"):
+            interval = options.unclaimed_every
+            cleanup = ("關閉" if not options.cleanup else
+                       "僅啟動時" if interval == 0 else f"每 {interval} 場，單次最多 {options.unclaimed_max} 件")
+            rows.append(("未確認戰鬥處理", cleanup))
+    elif kind == "join" and backend != "cdp":
+        rows.append(("前台視窗", "失焦、移動、遮擋或畫面變更時取消操作"))
+    return rows
+
+
 class RulesView:
     def __init__(self, parent, simulate):
         import tkinter as tk
         from tkinter import ttk
 
         self.phase = tk.StringVar(value="尚未執行")
-        self.body = tk.Text(parent, height=16, wrap="word", bd=0, padx=14, pady=12,
+        self.wait_line = tk.StringVar(value="尚無等待紀錄")
+        self.click_line = tk.StringVar(value="尚無點擊紀錄")
+        self.idle_line = tk.StringVar(value="靜止監測 · 目前未計時")
+        live = tk.Frame(parent, bg=C.SURFACE, highlightbackground=C.LINE, highlightthickness=1)
+        live.pack(fill="x", padx=16, pady=(12, 0))
+        for variable in (self.idle_line, self.wait_line, self.click_line):
+            tk.Label(live, textvariable=variable, bg=C.SURFACE, fg=C.INK, anchor="w",
+                     wraplength=550, justify="left").pack(fill="x", padx=10, pady=3)
+        body_frame = tk.Frame(parent, bg=C.SURFACE)
+        self.body = tk.Text(body_frame, height=16, wrap="word", bd=0, padx=14, pady=12,
                             bg=C.SURFACE, fg=C.INK, state="disabled")
         ttk.Label(parent, textvariable=self.phase).pack(anchor="w", padx=16, pady=12)
-        self.body.pack(fill="both", expand=True, padx=16)
+        body_frame.pack(fill="both", expand=True, padx=16)
+        scrollbar = ttk.Scrollbar(body_frame, orient="vertical", command=self.body.yview)
+        scrollbar.pack(side="right", fill="y")
+        self.body.configure(yscrollcommand=scrollbar.set)
+        self.body.pack(side="left", fill="both", expand=True)
         self.button = ttk.Button(parent, text=trad("模擬驗證碼並停止"), command=simulate, state="disabled")
         self.button.pack(anchor="w", padx=16, pady=(12, 4))
         ttk.Label(parent, text=trad("僅觸發本機停止與提醒，不會修改遊戲頁面。"), wraplength=540).pack(anchor="w", padx=16, pady=(0, 12))
@@ -67,8 +147,16 @@ class RulesView:
         self.button.configure(state="normal" if running and not session.get("stop_requested") else "disabled")
         rows = (snapshot.get("options") or {}).get("rules") or []
         stats = snapshot.get("stats") or {}
+        self.idle_line.set(trad(idle_line(stats, running=running)))
+        delay, offset = observation_lines(stats)
+        self.wait_line.set(trad(delay))
+        self.click_line.set(trad(offset))
         live = [(label, stats[key]) for key, label in (("active_target", "已確認目標"), ("active_action", "戰鬥方式")) if stats.get(key)]
         content = "\n\n".join(f"{trad(label)}\n{trad(value)}" for label, value in [*live, *rows])
+        protections = (snapshot.get("options") or {}).get("protections") or []
+        if protections:
+            content += "\n\n" + trad("防呆保護") + "\n\n" + "\n\n".join(
+                f"{trad(label)}\n{trad(value)}" for label, value in protections)
         content = content or trad("啟動流程後會顯示本次採用的規則。")
         if content != self.last:
             self.body.configure(state="normal")

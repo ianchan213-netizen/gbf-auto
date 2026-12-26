@@ -628,7 +628,7 @@ def _battle_state_raw():
     return st
 
 
-_IDLE_WATCH = IdleWatch()
+_IDLE_WATCH = IdleWatch(observe=lambda value: RT.stats(idle_observation=value))
 _IDLE_SAMPLE = 0.0
 _IDLE_ENABLED = False
 
@@ -799,6 +799,7 @@ def click_viewport(tx, ty, jit=4, label=None):
         return False
     check_live_challenge()
     width, height = viewport()
+    original_x, original_y = tx, ty
     tx += random.randint(-jit, jit)
     ty += random.randint(-jit, jit)
     tx = min(max(tx, 2), max(2, width - 3))
@@ -814,6 +815,7 @@ def click_viewport(tx, ty, jit=4, label=None):
     _dispatch('mousePressed', tx, ty, 1, 'left', 1)
     sleep_i(rnd(0.03, 0.08))
     _dispatch('mouseReleased', tx, ty, 0, 'left', 1)
+    RT.observe_click(tx - original_x, ty - original_y, jit)
     sleep_i(rnd(0.02, 0.06))
     note('click', what=label or 'xy', x=tx, y=ty)
     return True
@@ -2841,7 +2843,9 @@ def run_session(opts=None, *, initialized=False):
     CFG['notify_popup'] = o['notify']
     if initialized:
         # Raid Desk owns the session and may already have requested a stop.
-        RT.set_options({**o, "rules": RT.snapshot()["options"].get("rules", [])})
+        display = RT.snapshot()["options"]
+        RT.set_options({**o, "rules": display.get("rules", []),
+                        "protections": display.get("protections", [])})
     else:
         RT.clear_stop()
         RT.set_options(o)

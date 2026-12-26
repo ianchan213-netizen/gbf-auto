@@ -5,6 +5,8 @@ import time
 
 _CLOCK = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
 _SECONDS = re.compile(r"\b\d+\s*(?:seconds?|secs?)\b|\d+\s*秒", re.I)
+IDLE_MIN_SECONDS = 60
+IDLE_MAX_SECONDS = 100
 
 
 def fingerprint(state):
@@ -20,15 +22,20 @@ def fingerprint(state):
 
 
 class IdleWatch:
-    def __init__(self, now=time.monotonic, choose=random.uniform):
+    def __init__(self, now=time.monotonic, choose=random.uniform, observe=None):
         self.now = now
         self.choose = choose
+        self.observe = observe
+        self.since = None
         self.reset()
 
     def reset(self):
+        was_tracking = self.since is not None
         self.last = None
         self.since = None
         self.limit = None
+        if was_tracking and self.observe:
+            self.observe(None)
 
     def due(self, state):
         key = fingerprint(state)
@@ -36,7 +43,9 @@ class IdleWatch:
         if self.since is None or key != self.last:
             self.last = key
             self.since = now
-            self.limit = self.choose(60, 100)
+            self.limit = self.choose(IDLE_MIN_SECONDS, IDLE_MAX_SECONDS)
+            if self.observe:
+                self.observe({"since": now, "limit": self.limit})
             return False
         if now - self.since < self.limit:
             return False

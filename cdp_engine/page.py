@@ -7,6 +7,7 @@ import io
 import json
 import re
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -145,7 +146,7 @@ class Page:
         self.break_notice = None
         self.runtime = None
         self.control_notice = None
-        self.idle = IdleWatch()
+        self.idle = IdleWatch(observe=self._observe_idle)
         self._idle_busy = False
         self._idle_suspended = False
 
@@ -234,7 +235,15 @@ class Page:
         self.break_notice("休息结束 · 正在重新核对游戏页面")
         self.at_list()
 
+    def _observe_idle(self, value):
+        if self.runtime:
+            self.runtime.stats(idle_observation=value)
+
     def sleep(self, seconds, *, capacity=False):
+        with self.runtime.observe_wait(seconds) if self.runtime else nullcontext():
+            return self._sleep(seconds, capacity=capacity)
+
+    def _sleep(self, seconds, *, capacity=False):
         start = time.monotonic()
         deadline = start + seconds
         next_check = start + 10
@@ -577,6 +586,8 @@ class Page:
         self.tab.send(
             "Input.dispatchMouseEvent", dict(args, type="mouseReleased", buttons=0)
         )
+        if self.runtime:
+            self.runtime.observe_click(0, 0, 0)
         self.check()
 
     def click(self, point, reference, *, confirm=None, expected=None, controls=None):

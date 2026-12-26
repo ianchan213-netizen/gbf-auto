@@ -876,13 +876,16 @@ class Desk(ConsoleViews):
         self.finished = False
         self.preset_running = kind == "preset"
         self.running_cdp = self.preset_running or (kind == "join" and isinstance(opts, cdp_session.Config))
-        from desk_rules import run_rules
+        from desk_rules import protection_rules, run_rules
         rules = run_rules(kind, opts, minutes=mins, backend=self.backend.get(),
                           preset=opts if kind == "preset" else None)
+        protections = protection_rules(kind, opts, minutes=mins, backend=self.backend.get(),
+                                       preset=opts if kind == "preset" else None)
         self.runtime.session_start({
             "max_battles": opts.get("_maximum", 0) if kind == "preset" else (opts.maximum if isinstance(opts, cdp_session.Config) else 0),
             "assist_preset": opts.get("preset") if kind == "preset" else None,
             "rules": rules,
+            "protections": protections,
         })
         self.pause_btn.configure(text=trad("暂停"))
         self.thread = threading.Thread(
@@ -949,7 +952,7 @@ class Desk(ConsoleViews):
                 emit(f"{t} 秒后检查 · 请切到游戏所在的 Chrome 窗口")
                 if self.stop.wait(1):
                     raise Unsafe("已停止")
-            io = Desktop(self.stop.is_set, self.clock)
+            io = Desktop(self.stop.is_set, self.clock, runtime=getattr(self, "runtime", None))
             io.idle_enabled = kind == "join"
             io.idle_notice = emit
             if kind == "watch":

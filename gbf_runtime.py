@@ -20,6 +20,7 @@ import math
 import os
 import threading
 import time
+from contextlib import contextmanager
 from collections import deque
 
 # ===================== 常數 =====================
@@ -122,6 +123,9 @@ class Runtime(object):
             'candidate': None,
             'active_target': None,
             'active_action': None,
+            'wait_observation': None,
+            'click_observation': None,
+            'idle_observation': None,
             'cards_seen': 0,
             'no_candidate_streak': 0,
             'polls_last': 0,
@@ -428,6 +432,37 @@ class Runtime(object):
         with self._lock:
             return self._stats.get(key, default)
 
+    @contextmanager
+    def observe_wait(self, seconds):
+        """Expose the actual requested wait without changing its duration."""
+        if not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0.05:
+            yield
+            return
+        with self._lock:
+            if self.running:
+                record = {'seconds': float(seconds), 'started': time.monotonic(), 'status': 'waiting'}
+                self._stats['wait_observation'] = record
+            else:
+                record = None
+        try:
+            yield
+        finally:
+            if record is not None:
+                with self._lock:
+                    if self._stats.get('wait_observation') is record:
+                        self._stats['wait_observation'] = {
+                            **record, 'status': 'ended',
+                            'elapsed': max(0.0, time.monotonic() - record['started']),
+                        }
+
+    def observe_click(self, dx, dy, radius):
+        with self._lock:
+            if self.running:
+                self._stats['click_observation'] = {
+                    'dx': dx, 'dy': dy, 'radius': radius, 'time': time.time(),
+                }
+                self._cond.notify_all()
+
     def note_action(self, item):
         with self._lock:
             trail = list(self._stats.get('trail') or [])
@@ -595,7 +630,8 @@ atexit.register(RT.close_log_file)
 # （呼叫端只寫 `sleep_i(...)` / `check_stop()`，不必到處寫 RT.）
 
 def sleep_i(seconds, chunk=0.25):
-    return RT.sleep_i(seconds, chunk)
+    with RT.observe_wait(seconds):
+        return RT.sleep_i(seconds, chunk)
 
 
 def check_stop():

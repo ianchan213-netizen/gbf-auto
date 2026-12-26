@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import time
+from contextlib import nullcontext
 from ctypes import wintypes as wt
 from pathlib import Path
 
@@ -80,14 +81,15 @@ def dpi_aware():
 
 
 class Desktop:
-    def __init__(self, stopped, clock):
+    def __init__(self, stopped, clock, runtime=None):
         if os.name != "nt":
             raise Unsafe("实时模式需要 Windows 桌面")
         self.stopped = stopped
         self.clock = clock
+        self.runtime = runtime
         self.idle_enabled = False
         self.idle_notice = None
-        self.idle = IdleWatch()
+        self.idle = IdleWatch(observe=self._observe_idle)
         self._idle_sample = 0.0
         u = self.u = ct.windll.user32
         u.GetForegroundWindow.restype = wt.HWND
@@ -151,6 +153,10 @@ class Desktop:
         ):
             raise Unsafe("请将打开游戏的 Google Chrome 窗口置于前台")
 
+    def _observe_idle(self, value):
+        if self.runtime:
+            self.runtime.stats(idle_observation=value)
+
     def _watch_idle(self):
         if not self.idle_enabled:
             return
@@ -172,6 +178,10 @@ class Desktop:
             self.idle_notice("頁面靜止超過隨機 60–100 秒，自動刷新一次")
 
     def sleep(self, s):
+        with self.runtime.observe_wait(s) if self.runtime else nullcontext():
+            return self._sleep(s)
+
+    def _sleep(self, s):
         self._watch_idle()
         deadline = time.monotonic() + s
         while True:
@@ -236,3 +246,5 @@ class Desktop:
             u.mouse_event(2, 0, 0, 0, 0)
         finally:
             u.mouse_event(4, 0, 0, 0, 0)
+        if self.runtime:
+            self.runtime.observe_click(0, 0, 0)

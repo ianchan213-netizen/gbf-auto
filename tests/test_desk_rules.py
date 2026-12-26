@@ -1,16 +1,58 @@
 import queue
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 from cdp_engine.panel import Current
 from cdp_engine.session import Config
-from desk_rules import run_rules
+from desk_rules import idle_line, observation_lines, protection_rules, run_rules
+from cdp_engine.idle import IdleWatch
 from gbf_runtime import Runtime, StopRequested
 from raid_desk import Desk, SimulatedVerification
 from raid_vision import VerificationRequired
 
 
 class DeskRulesTests(unittest.TestCase):
+    def test_idle_sample_display_and_reset(self):
+        clock = [10.0]
+        observations = []
+        watch = IdleWatch(now=lambda: clock[0], choose=lambda lo, hi: 75,
+                          observe=observations.append)
+        self.assertFalse(watch.due({"text": "TURN 1"}))
+        self.assertEqual(observations[-1], {"since": 10.0, "limit": 75})
+        self.assertIn("剩餘 60.0 秒", idle_line(
+            {"idle_observation": observations[-1]}, running=True, now=25))
+        clock[0] = 85
+        self.assertTrue(watch.due({"text": "TURN 1"}))
+        self.assertIsNone(observations[-1])
+        self.assertIn("未計時", idle_line({"idle_observation": observations[0]}, running=False))
+
+    def test_protections_reflect_current_settings(self):
+        config = Config(Current(), maximum=3, cleanup=True, unclaimed_every=4, unclaimed_max=12)
+        rows = dict(protection_rules("join", config, backend="cdp", minutes=45))
+        self.assertEqual(rows["場數上限"], "3")
+        self.assertIn("每 4 場", rows["未確認戰鬥處理"])
+        self.assertEqual(protection_rules("file", None, backend="cdp", minutes=45), [])
+        preset = dict(protection_rules("preset", {}, backend="cdp", minutes=20,
+                                       preset={"_maximum": 0}))
+        self.assertEqual(preset["場數上限"], "不限")
+
+    def test_wait_and_click_observations(self):
+        runtime = Runtime()
+        runtime.session_start({})
+        with patch("gbf_runtime.time.monotonic", return_value=100):
+            with runtime.observe_wait(1.25):
+                stats = runtime.snapshot()["stats"]
+                delay, click = observation_lines(stats, now=100.5)
+                self.assertIn("0.750", delay)
+                self.assertIn("尚無", click)
+            runtime.observe_click(-2, 1, 4)
+        stats = runtime.snapshot()["stats"]
+        self.assertEqual(stats["wait_observation"]["status"], "ended")
+        self.assertIn("X -2", observation_lines(stats)[1])
+        runtime.session_start({})
+        self.assertIsNone(runtime.snapshot()["stats"]["click_observation"])
+
     def test_current_panel_rules(self):
         config = Config(Current(tiered=True, water=True), full=True, maximum=7)
         rows = dict(run_rules("join", config, minutes=45, backend="cdp"))
