@@ -1,3 +1,6 @@
+import json
+import shutil
+import subprocess
 import unittest
 from unittest.mock import patch
 import gbf_cdp as g
@@ -44,6 +47,29 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(self.reload.call_count, 2)
         self.assertGreaterEqual(self.t, 120)
 
+    def test_reload_can_probe_before_raid_document_state_is_available(self):
+        def probe():
+            if self.t < 1:
+                return {}
+            return dict(url=URL, ready=True, turn="2")
+        with patch.object(g, "_battle_state_raw", side_effect=probe):
+            self.assertEqual(g._reload_one_cycle_turn2()["url"], URL)
+        self.click.assert_not_called()
+
+    def test_popup_can_finish_rendering_before_dismissal(self):
+        self.dialog = True
+        self.ready = 5
+        self.point.side_effect = lambda url: dict(x=2, y=3) if self.t >= 1 else None
+
+        def dismiss(*args, **kwargs):
+            self.dialog = False
+            return True
+
+        self.click.side_effect = dismiss
+        self.assertEqual(g._reload_one_cycle_turn2()["turn"], "2")
+        self.click.assert_called_once()
+        self.reload.assert_called_once()
+
     def test_unknown_popup(self):
         self.dialog = True
         self.point.return_value = None
@@ -58,3 +84,38 @@ class ProcessingTests(unittest.TestCase):
                 g._reload_one_cycle_turn2()
         self.click.assert_not_called()
         self.reload.assert_called_once()
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for the popup DOM fixture")
+class ProcessingPopupDomTests(unittest.TestCase):
+    def test_popup_wrapper_can_wrap_inner_button_container(self):
+        with patch.object(g, "evaluate", side_effect=lambda script: script):
+            script = g._processing_ok(URL)
+        fixture = r"""
+        const assert = require('node:assert/strict');
+        const query = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+        global.location = {href: 'https://game.granbluefantasy.jp/#raid/123'};
+        global.performance = {timeOrigin: 42};
+        global.getComputedStyle = () => ({visibility: 'visible'});
+        const wrapper = {
+            matches: () => false,
+            innerText: 'ターン処理待機\n直前のターンを処理中です\nOK',
+            querySelectorAll: () => [ok],
+        };
+        const inner = {matches: () => false, innerText: 'OK', parentElement: wrapper};
+        const ok = {
+            parentElement: inner,
+            contains: node => node === ok,
+            getBoundingClientRect: () => ({left: 10, top: 20, width: 40, height: 30}),
+            getClientRects: () => [{}],
+        };
+        global.document = {querySelectorAll: () => [ok], elementFromPoint: () => ok};
+        assert.deepEqual(eval(query), {x:30, y:35, epoch:42});
+        const cancel = {getClientRects: () => [{}], contains: () => false};
+        wrapper.querySelectorAll = () => [ok, cancel];
+        assert.equal(eval(query), null);
+        location.href += '4';
+        assert.equal(eval(query), null);
+        """
+        subprocess.run(["node", "-e", fixture], input=json.dumps(script), encoding="utf-8",
+                       check=True, capture_output=True)

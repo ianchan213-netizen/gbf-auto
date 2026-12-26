@@ -261,7 +261,7 @@ class Desk(ConsoleViews):
         from desk_status import StatusView
         self.status_tab = tk.Frame(self.tabs, bg=C.BG)
         self.tabs.add(self.status_tab, text="狀態")
-        self.status_view = StatusView(self.status_tab)
+        self.status_view = StatusView(self.status_tab, self.runtime.recent_runs)
         from desk_rules import RulesView
         self.rules_tab = tk.Frame(self.tabs, bg=C.BG)
         self.tabs.add(self.rules_tab, text="運行規則")
@@ -529,6 +529,11 @@ class Desk(ConsoleViews):
                 "只监测验证", lambda: self.begin("watch"), 0, 3, C.SECONDARY_SOFT, C.INK
             ),
         ]
+        from tkinter import ttk
+        check_button = ttk.Button(connection, text="檢查環境",
+                                  command=lambda: self.begin("diagnose"))
+        check_button.pack(side="right")
+        self.controls.append(check_button)
         self.pause_btn = button("暂停", self.toggle_pause, 1, 1, C.SECONDARY, C.WHITE)
         self.safe_btn = button("安全停止", self.safe_stop, 1, 2, C.WARNING, C.WARNING_TEXT)
         button("立即停止  F8", self.stop_now, 1, 3, C.DANGER, C.WHITE)
@@ -847,13 +852,13 @@ class Desk(ConsoleViews):
             if not 1 <= mins <= 600:
                 raise ValueError("运行分钟请输入 1 至 600")
             opts = path if kind == "preset" else (
-                self.options() if kind in ("join", "file", "preview") else None
+                self.options() if kind in ("join", "file", "preview", "diagnose") else None
             )
             if kind == "preset":
                 from desk_presets import validate
                 validate(opts)
                 opts = dict(opts, _skip_cutin=self.skip_cutin.get(), _maximum=self.maximum.get())
-            if self.backend.get() == "cdp" and kind in ("join", "preview", "watch"):
+            if self.backend.get() == "cdp" and kind in ("join", "preview", "watch", "diagnose"):
                 opts = cdp_session.Config(
                     opts,
                     full=kind == "join",
@@ -885,6 +890,7 @@ class Desk(ConsoleViews):
                                        preset=opts if kind == "preset" else None)
         self.runtime.session_start({
             "record_history": kind in ("join", "preset"),
+            "history_mode": "preset" if kind == "preset" else self.backend.get(),
             "max_battles": opts.get("_maximum", 0) if kind == "preset" else (opts.maximum if isinstance(opts, cdp_session.Config) else 0),
             "assist_preset": opts.get("preset") if kind == "preset" else None,
             "rules": rules,
@@ -901,7 +907,14 @@ class Desk(ConsoleViews):
         from run_lock import InputLease, InputBusy
         emit = self.bus.put
         lease = None
+        failed = False
         try:
+            if kind == "diagnose":
+                from check_local import report_checks
+                emit("環境檢查 · 詳細結果請查看日誌")
+                report_checks(emit)
+                emit("目標辨識 · 開始唯讀檢查")
+                kind = "preview"
             if kind == "join":
                 lease = InputLease()
                 lease.__enter__()
@@ -986,21 +999,28 @@ class Desk(ConsoleViews):
                 return False
             run_session(io, options, emit, after_join=completed)
         except InputBusy as e:
+            failed = True
             emit(str(e))
         except VerificationRequired:
+            failed = True
             self.stop.set()
             emit(VerificationRequired())
         except Unsafe as e:
+            failed = not self.stop.is_set()
             emit("已停止 · " + str(e))
         except (ConnectionError, TimeoutError):
+            failed = True
             emit("已停止 · 专用 Chrome 无响应或断开，无法确认页面，请手动检查")
         except Exception as e:  # noqa: BLE001 - stop the worker and keep private page data out of the UI
+            failed = True
             emit(f"已停止 · {type(e).__name__}，未重试")
         finally:
             if lease is not None:
                 lease.__exit__(None, None, None)
             if kind in ("join", "timer", "preset"):
                 self.clock.pause()
+            if kind in ("join", "preset") and failed and self.runtime.running:
+                self.runtime.session_finish(phase="error")
             emit(None)
 
     def rest(self):
@@ -1131,9 +1151,22 @@ class Desk(ConsoleViews):
 
 def main():
     ap = argparse.ArgumentParser(description="GBF 救援助手。命令行仅支持离线检查。")
+    ap.add_argument("--check-report", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--inspect", nargs="+", type=Path)
     ap.add_argument("--raid", default="pbhl")
     ns = ap.parse_args()
+    if ns.check_report:
+        import traceback
+        from check_local import main as check
+
+        with ns.check_report.open("w", encoding="utf-8") as report:
+            try:
+                check(lambda line: print(line, file=report, flush=True))
+            except Exception:
+                traceback.print_exc(file=report)
+                return 1
+            print("PASS", file=report)
+        return 0
     if ns.inspect:
         options = Options(load_profiles()[ns.raid])
         for path in ns.inspect:

@@ -1,4 +1,5 @@
 """Durability, retry safety and active-time accounting without game access."""
+from contextlib import closing
 import tempfile
 import sqlite3
 import unittest
@@ -121,6 +122,34 @@ class HistoryTests(unittest.TestCase):
         history.checkpoint('a', 1, 5)
         self.assertEqual(history.totals(), (5, 30))
         self.assertEqual(history.checkpoint('a', 2, 10), (5, 30))
+
+    def test_recent_preserves_legacy_totals_and_records_outcomes(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('CREATE TABLE runs (id TEXT PRIMARY KEY, battles INTEGER, seconds REAL)')
+            db.execute("INSERT INTO runs VALUES ('legacy', 2, 30)")
+        runtime = self.runtime()
+        runtime.session_start({'history_mode': 'cdp', 'max_battles': 1})
+        rows, active = runtime.recent_runs()
+        self.assertEqual(rows[0][0], active)
+        self.assertIsNone(rows[0][-1])
+        runtime.battle_completed()
+        runtime.session_finish()
+        rows, active = runtime.recent_runs()
+        self.assertIsNone(active)
+        self.assertEqual(rows[0][2:4], ('cdp', 1))
+        self.assertEqual(rows[0][-1], 'limit')
+        self.assertEqual(rows[1], ('legacy', None, None, 2, 30.0, None))
+        self.assertEqual(RunHistory(self.path).totals(), (3, 30))
+
+    def test_recent_distinguishes_abort_and_manual_stop(self):
+        runtime = self.runtime()
+        runtime.session_start({})
+        runtime.session_finish(phase='error')
+        runtime.session_start({})
+        runtime.request_stop()
+        runtime.session_finish()
+        rows, _ = runtime.recent_runs()
+        self.assertEqual([row[-1] for row in rows], ['manual', 'error'])
 
     def test_corrupt_file_is_not_reset_or_overwritten(self):
         self.path.write_bytes(b'broken history')

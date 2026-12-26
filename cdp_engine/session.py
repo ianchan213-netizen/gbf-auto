@@ -281,6 +281,7 @@ def work(kind, config, emit, stop, clock, inspect_image):
                 page.sleep(3)
             return
         if kind == "preview":
+            log("專用 Chrome · 已連線")
             current = page.state()
             if has_limit(current):
                 log("已达三场救援上限 · 只读检查未点击")

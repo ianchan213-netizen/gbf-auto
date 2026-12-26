@@ -2,6 +2,8 @@
 from desk_theme import Palette as C, FONT_FAMILY
 from desk_language import trad
 import math
+import sqlite3
+from tkinter import ttk
 import tkinter as tk
 import time
 
@@ -58,7 +60,9 @@ def status_values(snapshot):
 
 
 class StatusView:
-    def __init__(self, parent):
+    def __init__(self, parent, recent_runs):
+        self.parent = parent
+        self.recent_runs = recent_runs
         parent.columnconfigure(tuple(range(4)), weight=1, uniform="status")
         tk.Label(parent, text="執行狀態", bg=C.BG, fg=C.INK, font=(FONT_FAMILY, 15, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", padx=16, pady=(16, 8))
         labels = ("階段", "救援設定", "執行狀態", "本次場數 / 上限", "目前回合", "目前候選卡", "本場掃描卡片", "上一場輪詢 / innerText", "上一場長動畫跳過", "休息倒數", "連續異常 / 離開 GBF 分頁", "最近動作", "最近錯誤", "本次執行時間", "累計場數（跨次保存）", "累計運行時間（不含暫停與休息）")
@@ -71,6 +75,43 @@ class StatusView:
             value = tk.StringVar(value="—")
             tk.Label(card, textvariable=value, bg=C.SURFACE, fg=C.INK, anchor="w", justify="left", wraplength=900 if i >= 11 else 200, font=(FONT_FAMILY, 11, "bold")).pack(fill="x", padx=10, pady=(0, 8))
             self.values.append(value)
+
+        ttk.Button(parent, text="最近 20 次執行", command=self.show_history).grid(
+            row=0, column=2, columnspan=2, sticky="e", padx=16, pady=(16, 8))
+
+    def show_history(self):
+        from tkinter import messagebox
+
+        try:
+            rows, active_id = self.recent_runs()
+        except (sqlite3.Error, OSError):
+            messagebox.showerror("執行紀錄", "讀取失敗，請檢查本機記錄檔。", parent=self.parent)
+            return
+        if not rows:
+            messagebox.showinfo("執行紀錄", "目前沒有執行紀錄。", parent=self.parent)
+            return
+        window = tk.Toplevel(self.parent)
+        window.title("最近 20 次執行")
+        window.transient(self.parent.winfo_toplevel())
+        columns = ("開始時間", "模式", "場數", "有效運行時間", "結果")
+        table = ttk.Treeview(window, columns=columns, show="headings", height=min(12, len(rows)))
+        scrollbar = ttk.Scrollbar(window, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=scrollbar.set)
+        for column, width in zip(columns, (160, 115, 60, 125, 130)):
+            table.heading(column, text=column)
+            table.column(column, width=width, anchor="center")
+        modes = {"cdp": "背景 CDP", "desktop": "前台窗口", "preset": "救援設定",
+                 "cdp-cli": "CDP 命令列", "desktop-cli": "前台命令列"}
+        outcomes = {"error": "異常停止", "manual": "手動停止", "limit": "達到場數上限",
+                    "completed": "流程結束"}
+        for run_id, started, mode, battles, seconds, outcome in rows:
+            date = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started)) if started else "未知"
+            pending = "執行中" if run_id == active_id else "未記錄結束" if started else "未知"
+            table.insert("", "end", values=(
+                date, modes.get(mode, "未知"), battles, duration(seconds),
+                outcomes.get(outcome, pending)))
+        scrollbar.pack(side="right", fill="y")
+        table.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=8)
 
     def update(self, snapshot):
         for variable, value in zip(self.values, status_values(snapshot)):

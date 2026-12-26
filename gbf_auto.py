@@ -709,11 +709,18 @@ def main():
     try:
         with InputLease():
             from gbf_runtime import RT
-            RT.session_start({'dry': '--dry' in sys.argv})
+            RT.session_start({'dry': '--dry' in sys.argv, 'history_mode': 'desktop-cli'})
             try:
                 run()
+            except KeyboardInterrupt:
+                RT.request_stop("now")
+                raise
+            except Exception:
+                RT.session_finish(phase="error")
+                raise
             finally:
-                RT.session_finish()
+                if RT.running:
+                    RT.session_finish()
     except ManualCheck as e:
         log('停止輸入，請人手檢查', str(e))
 

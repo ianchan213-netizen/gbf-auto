@@ -107,6 +107,7 @@ class Runtime(object):
         self._history = history
         self._now = now or time.monotonic
         self._history_id = None
+        self._history_details = None
         self._history_last = self._now()
         self._history_saved = self._history_last
         self._history_battles = 0
@@ -358,6 +359,7 @@ class Runtime(object):
             self._stats = self._default_stats()
             self._stats.update(totals)
             self._history_id = uuid.uuid4().hex
+            self._history_details = (self.started_at, self.options.get('history_mode'), None)
             self._history_battles = 0
             self._history_seconds = 0.0
             self._history_last = self._now()
@@ -365,13 +367,26 @@ class Runtime(object):
             self.running = True
             self.stop_record = None
             self.set_phase('starting')
+            self._checkpoint_history(force=True)
             if self._history is not None and self._history_thread is None:
                 self._history_thread = threading.Thread(target=self._history_loop, daemon=True)
                 self._history_thread.start()
 
     def session_finish(self, reason=None, phase='stopped'):
         with self._lock:
-            self._checkpoint_history(force=True)
+            if self.running and self._history_details is not None:
+                limit = self._stats['max_battles']
+                if phase in ('error', 'needs_login'):
+                    outcome = 'error'
+                elif self.stop_requested:
+                    outcome = 'manual'
+                elif limit and self._history_battles >= limit:
+                    outcome = 'limit'
+                else:
+                    outcome = 'completed'
+                self._history_details = (*self._history_details[:2], outcome)
+                self._checkpoint_history(force=True)
+                self._history_id = None
             self.running = False
             self.finished_at = time.time()
             self.reason = reason
@@ -453,13 +468,13 @@ class Runtime(object):
             return
         if self._history_id is not None and self._records_history():
             self._history_pending[self._history_id] = (
-                self._history_battles, self._history_seconds)
+                self._history_battles, self._history_seconds, self._history_details)
         if (not self._history_pending
                 or (not force and now - self._history_saved < 10)):
             return
         try:
-            for run_id, (battles, elapsed) in list(self._history_pending.items()):
-                total, seconds = self._history.checkpoint(run_id, battles, elapsed)
+            for run_id, (battles, elapsed, details) in list(self._history_pending.items()):
+                total, seconds = self._history.checkpoint(run_id, battles, elapsed, details)
                 del self._history_pending[run_id]
             self._stats.update(total_battles=total, total_run_seconds=seconds, history_error=None)
             self._history_saved = now
@@ -471,6 +486,12 @@ class Runtime(object):
             with self._lock:
                 if self.running:
                     self._checkpoint_history(force=True)
+
+    def recent_runs(self):
+        with self._lock:
+            if self._history is None:
+                return [], None
+            return self._history.recent(), self._history_id if self.running else None
 
     def close_history(self):
         self._history_stop.set()

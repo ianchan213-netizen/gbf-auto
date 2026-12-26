@@ -584,7 +584,7 @@ PROBE_JS = """
       document.querySelector(__AUTO_SEL__)?.matches(
         '[aria-pressed="true"],.active,.on,.is-active,.btn-auto-on'),
     attack: vis(document.querySelector('.btn-attack-start')),
-    dialog: vis(document.querySelector(__OK_SEL__)),
+    dialog: [...document.querySelectorAll(__OK_SEL__)].some(vis),
     result: String(document.URL).indexOf('result_multi') >= 0,
     url: String(document.URL),
     // 與 Page.getLayoutMetrics 的 cssLayoutViewport 同義（不含 scrollbar），
@@ -690,6 +690,7 @@ def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False, *,
     set_phase('wait_ready')
     dismissed = refreshed = extended = False
     raid = None
+    unconfirmed_since = None
     if handle_processing:
         idle = _IDLE_WATCH
         idle.reset()
@@ -703,25 +704,40 @@ def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False, *,
         check_challenge(st)
         if handle_processing:
             url = st.get('url') or ''
-            if st.get('result') or not re.fullmatch(r'https://game[.]granbluefantasy[.]jp/#raid(?:_multi)?/[0-9]+', url):
+            if st.get('result') or (url and not re.fullmatch(
+                    r'https://game[.]granbluefantasy[.]jp/#raid(?:_multi)?/[0-9]+', url)):
                 return None
+            if not url:
+                if time.time() >= deadline:
+                    return None
+                sleep_i(interval)
+                continue
             if raid and raid != url:
                 return None
             raid = url
             st['text'] = read_text()
-            if st.get('dialog'):
-                point = _processing_ok(url)
-                if not point:
+            point = _processing_ok(url) if st.get('dialog') else None
+            if st.get('dialog') and not point:
+                now = time.time()
+                if unconfirmed_since is None:
+                    unconfirmed_since = now
+                if now - unconfirmed_since >= 3 or now >= deadline:
                     log('！單次流程：無法確認回合處理提示，停止')
                     return None
+                sleep_i(interval)
+                continue
+            unconfirmed_since = None
+            if point and not dismissed:
+                dismissed = click_viewport(
+                    point['x'], point['y'], jit=0, label='turn processing OK',
+                    guard=lambda x, y: (x, y) == (point['x'], point['y']) and _processing_ok(url) == point)
                 if not dismissed:
-                    dismissed = click_viewport(
-                        point['x'], point['y'], jit=0, label='turn processing OK',
-                        guard=lambda x, y: (x, y) == (point['x'], point['y']) and _processing_ok(url) == point)
-                    if not dismissed:
+                    if time.time() >= deadline:
                         return None
-                    log('單次流程：上一回合處理中，已按一次 OK，重新確認戰鬥畫面')
-                    idle.reset()
+                    sleep_i(interval)
+                    continue
+                log('單次流程：上一回合處理中，已按一次 OK，重新確認戰鬥畫面')
+                idle.reset()
             if not st.get('dialog') and st.get('ready') and (turn_number(st) or 0) >= 2:
                 return st
             if not refreshed and not stop_requested() and not RT.paused:
@@ -2543,11 +2559,16 @@ def _processing_ok(url):
         const x = Math.round(r.left+r.width/2), y = Math.round(r.top+r.height/2);
         const hit = document.elementFromPoint(x,y);
         if (!hit || !ok.contains(hit)) continue;
-        const popup = ok.closest('.pop-show,.prt-popup,.pop-usual,[role="dialog"]');
-        if (!popup || !/^ターン処理待機直前のターンを処理中です[。.]?(?:OK)?$/i.test(
-            popup.innerText.replace(/\s/g, ''))) continue;
-        if ([...popup.querySelectorAll('.btn-usual-cancel,button,a,[role="button"]')]
-            .some(el => el.getClientRects().length && !ok.contains(el) && !el.contains(ok))) continue;
+        let popup = ok.parentElement;
+        while (popup && !popup.matches('body,#wrapper') &&
+               !/^ターン処理待機直前のターンを処理中です[。.]?(?:OK)?$/i.test(
+                 (popup.innerText || '').replace(/[\s\u200b\u200e\u200f]/g, ''))) {
+          popup = popup.parentElement;
+        }
+        if (!popup || popup.matches('body,#wrapper')) continue;
+        if ([...popup.querySelectorAll('.btn-usual-cancel,button,a,[role="button"],[class*="btn-"]')]
+            .some(el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible'
+                         && !ok.contains(el) && !el.contains(ok))) continue;
         hits.push({x,y,epoch:performance.timeOrigin});
       }
       return hits.length === 1 ? hits[0] : null;
@@ -3001,7 +3022,7 @@ def run_session(opts=None, *, initialized=False):
     else:
         RT.clear_stop()
         RT.set_options(o)
-        RT.session_start(o)
+        RT.session_start(dict(o, history_mode='cdp-cli'))
     profile = o['profile_dir'] or os.path.join(HERE, 'chrome-profile')
     reason = '正常結束'
     abnormal = False        # 非使用者意願的結束（例外、驗證頁、連線失效）→ phase=error
@@ -3077,6 +3098,7 @@ def run_session(opts=None, *, initialized=False):
         log('！ %s（%s）' % (reason, e))
         log('保留 Chrome 供手動登入；登入完成後可直接再按「開始」')
     except KeyboardInterrupt:
+        RT.request_stop("now")
         reason = '使用者中斷（Ctrl+C）'
         log('收到 Ctrl+C -> 收尾')
     except Exception as e:
@@ -3096,8 +3118,9 @@ def run_session(opts=None, *, initialized=False):
             shutdown()
         except Exception as e:
             log('收尾失敗', repr(e))
-        RT.session_finish(reason, phase=end_phase or
-                          ('error' if (abnormal or STOPPED) else 'stopped'))
+        RT.session_finish(reason, phase=end_phase or (
+            'error' if abnormal or (STOPPED and not mode)
+            or reason.startswith(('單次流程中止', '單次流程未開始')) else 'stopped'))
         log('本次執行結束：%s（已打 %d 場）' % (reason, BATTLES_DONE))
     return reason
 
