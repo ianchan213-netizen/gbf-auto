@@ -16,6 +16,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR cmd, int show) {
     wchar_t *slash=wcsrchr(base,L'\\');
     if (!slash) return 2;
     *slash=L'\0';
+    const wchar_t *required[] = {
+        L"python\\pythonw.exe", L"app\\raid_desk.py", L"app\\cdp_engine\\page.js",
+        L"app\\cdp_engine\\targets.js", L"app\\cdp_engine\\verification.json"
+    };
+    for (size_t i=0; i<sizeof(required)/sizeof(*required); i++) {
+        swprintf(command,32768,L"%ls\\%ls",base,required[i]);
+        DWORD attr=GetFileAttributesW(command);
+        if (attr==INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            swprintf(command,32768,L"Missing %ls. Extract the complete ZIP into a new folder.",required[i]);
+            MessageBoxW(NULL,command,L"Raid Desk",MB_OK|MB_ICONERROR);
+            return 1;
+        }
+    }
     swprintf(python,32768,L"%ls\\python\\pythonw.exe",base);
     swprintf(tcl,32768,L"%ls\\python\\tcl\\tcl8.6",base);
     swprintf(tk,32768,L"%ls\\python\\tcl\\tk8.6",base);

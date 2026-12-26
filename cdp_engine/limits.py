@@ -1,22 +1,10 @@
 """Only the known three-raid notice may be acknowledged by this handler."""
 
 import random
-import re
-import unicodedata
 
 from raid_vision import Unsafe
 
-ENGLISH = re.compile(
-    r"youcanonlyprovidebackupinupto(?:three|3)raidbattlesatonce(?:[.!。]|ok|$)",
-    re.IGNORECASE,
-)
-
-
-def is_limit(text):
-    compact = "".join(unicodedata.normalize("NFKC", text or "").split())
-    return "救援できるマルチバトルは最大3つまで" in compact or bool(
-        ENGLISH.search(compact)
-    )
+from .policy import is_limit
 
 
 def has_limit(state):
@@ -71,4 +59,7 @@ def handle_limit(page, bounds, emit):
         raise Unsafe("等待后页面变化，请手动确认")
     if current["url"] != ASSIST:
         page.navigate(ASSIST)
-    emit("三场上限等待结束，重新检测救援列表")
+    from .recent import wait_for_space
+
+    emit("三场上限等待结束，检查 Recent 的 Joined 房间")
+    wait_for_space(page, emit)

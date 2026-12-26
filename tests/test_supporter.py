@@ -64,6 +64,7 @@ class SupporterTests(unittest.TestCase):
             panel(),
             panel(),
             panel(),
+            panel(),  # Final verification check just before the press.
         ]
         result = ((350, 750), [])
         self.verify.side_effect = [
@@ -88,6 +89,7 @@ class SupporterTests(unittest.TestCase):
             panel(),
             panel(),
             panel(),
+            panel(),  # Final verification check just before the press.
         ]
         self.run_confirm()
         self.assertTrue(self.tab.pending_entry)

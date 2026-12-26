@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import gbf_auto as legacy
 from raid_session import Stalled, is_finder
-from raid_vision import Unsafe, tier_hp
+from raid_vision import Unsafe
 
+from . import policy
 from .page import ASSIST, TargetChanged, loading
 
 PBHL = "Wings of Terror (Impossible)"
@@ -33,18 +34,19 @@ def on_list(state, pbhl):
 def eligible(row, pbhl=False):
     cap = 30 if pbhl else 6
     names = (PBHL,) if pbhl else (SIETE, SEOFON)
-    n, hp = row.get("count"), row.get("hp")
     if (
         row.get("name") not in names
         or row.get("capacity", cap) != cap
         or not row.get("key")
-        or not isinstance(n, int)
-        or not 1 <= n < cap
-        or not isinstance(hp, (int, float))
-        or not 0 < hp <= 100
     ):
         return False
-    return hp >= tier_hp(n)
+    return policy.eligible(
+        row.get("count"),
+        row.get("hp"),
+        cap,
+        legacy.CFG["hp_thresholds"],
+        proportional=False,
+    )
 
 
 def recheck(old, rows, pbhl=False):
@@ -69,7 +71,7 @@ def preview(state, emit, pbhl):
     for r in state["cards"]:
         label = "跳过"
         if eligible(r, pbhl):
-            label = "优先" if legacy.is_priority_candidate(r) else "可选"
+            label = "优先" if policy.is_priority_candidate(r) else "可选"
         emit(f"第 {r['i'] + 1} 行　{r['count'] or '?'}/{cap}　HP {r['hp']}%　{label}")
     emit(
         ("大巴" if pbhl else "七剑")
@@ -77,29 +79,37 @@ def preview(state, emit, pbhl):
     )
 
 
-def select(page, emit, *, pbhl, on_dialog=None):
+def select(page, emit, *, pbhl, on_dialog=None, panel=None, tiered=True):
     """Look through at most eight scrolls. Revisit the first eligible row if needed."""
     page.state("top")
     page.sleep(0.3)
     fallback = None
     seen = set()
     for step in range(legacy.CFG["list_scroll_max"] + 1):
-        state = page.state("list")
+        state = page.state("panel" if panel else "list")
         if loading(state):
-            state = wait_list(page, pbhl)
+            if panel:
+                from .panel import wait_list as wait_panel
+
+                state = wait_panel(page, panel)
+            else:
+                state = wait_list(page, pbhl)
         if on_dialog and on_dialog(state):
             return False
-        if not on_list(state, pbhl) or state["ok"]:
+        if panel:
+            panel.require(state)
+        elif not on_list(state, pbhl) or state["ok"]:
             raise Unsafe("救援列表或副本已变化，未选房")
         sig = tuple((r["i"], r["name"], r["key"]) for r in state["cards"])
         if sig in seen:
             break
         seen.add(sig)
         for row in state["cards"]:
-            if not eligible(row, pbhl):
+            allowed = panel.eligible(row, tiered) if panel else eligible(row, pbhl)
+            if not allowed:
                 continue
-            if legacy.is_priority_candidate(row):
-                return choose(page, row, pbhl, emit, True)
+            if not tiered or policy.is_priority_candidate(row):
+                return choose(page, row, pbhl, emit, tiered, panel, tiered)
             if fallback is None:
                 fallback = step, row
         if not state["more"] or step == legacy.CFG["list_scroll_max"]:
@@ -114,18 +124,21 @@ def select(page, emit, *, pbhl, on_dialog=None):
             for _ in range(original):
                 page.state("next")
                 page.sleep(0.4)
-        return choose(page, row, pbhl, emit, False)
+        return choose(page, row, pbhl, emit, False, panel, tiered)
     emit("没有符合人数及 HP 条件的房间，6 秒后刷新列表")
     page.sleep(6)
     return False
 
 
-def choose(page, row, pbhl, emit, priority):
-    cap = 30 if pbhl else 6
+def choose(page, row, pbhl, emit, priority, panel=None, tiered=True):
+    cap = panel.capacity if panel else 30 if pbhl else 6
+    hp = f"{row['hp']:g}%" if row.get("hp") is not None else "未知"
     emit(
-        f"{'优先房' if priority else '首个达标房'} · 第 {row['i'] + 1} 行 · {row['count']}/{cap} · HP {row['hp']:g}%"
+        f"{'优先房' if priority else '首个达标房'} · 第 {row['i'] + 1} 行 · {row['count']}/{cap} · HP {hp}"
     )
-    if pbhl:
+    if panel:
+        page.select_row(row, panel=panel, tiered=tiered)
+    elif pbhl:
         page.select_row(row, pbhl=True)
     else:
         page.select_row(row)

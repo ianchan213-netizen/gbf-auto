@@ -456,7 +456,9 @@ def uia_rows(text, profile):
 def tier_hp(count):
     from gbf_auto import CFG
 
-    return next(hp for maximum, hp in CFG["hp_thresholds"] if count <= maximum)
+    from cdp_engine.policy import minimum_hp
+
+    return minimum_hp(count, CFG["hp_thresholds"])
 
 
 def scan(im, profile, text="", *, force_ocr=False):

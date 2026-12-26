@@ -186,7 +186,7 @@ class SeofonTests(unittest.TestCase):
     def test_arrival_gets_full_confirmation_time(self):
         self.page.tab.evaluate.side_effect = [
             listing(text="Backup Requests Finder")
-        ] * 3 + [entry()] * 6
+        ] * 3 + [entry()] * 7
         self.run_entry(tick=4)
         self.assertTrue(self.page.pending_entry)
 
@@ -256,7 +256,7 @@ class WindowReplayTests(unittest.TestCase):
             ok=[416, 755],
         )
         page.tab.evaluate.side_effect = (
-            [before] * 6 + [window] * 6 + [state(), state(), state(turn=2)]
+            [before] * 8 + [window] * 7 + [state(), state(), state(), state(turn=2)]
         )
         page.tab.send.return_value = png_reply(self.content)
         self.assertTrue(siete.Siete(page, JP, Mock()).one())

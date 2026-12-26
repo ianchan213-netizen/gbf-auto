@@ -1,0 +1,94 @@
+"""Stateless rules shared by desktop, CLI and Web UI. No browser or configuration I/O."""
+
+import re
+import unicodedata
+from urllib.parse import urlsplit
+
+DEFAULT_TIERS = ((2, 50), (4, 70), (99, 90))
+PERCIVAL = ("ケーニヒ・ベシュテレン", "koenig dekret")
+RESULT_MARKERS = (
+    "QUEST RESULT",
+    "獲得経験値",
+    "獲得アイテム",
+    "バトルに勝利",
+    "未確認バトルへ",
+)
+_EN_LIMIT = re.compile(
+    r"youcanonlyprovidebackupinupto(?:three|3)raidbattlesatonce(?:[.!。]|ok|$)",
+    re.IGNORECASE,
+)
+
+
+def minimum_hp(count, tiers, *, scale_to=None):
+    """Raid Desk uses absolute counts. Console presets can scale from six players."""
+    for maximum, hp in tiers:
+        within = (
+            count <= maximum if scale_to is None else count * 6 <= maximum * scale_to
+        )
+        if within:
+            return hp
+    return tiers[-1][1]
+
+
+def eligible(count, hp, capacity, tiers, *, proportional):
+    if (
+        type(capacity) is not int
+        or type(count) is not int
+        or not 0 < count < capacity
+        or type(hp) not in (int, float)
+        or not 0 < hp <= 100
+        or not tiers
+    ):
+        return False
+    return hp >= minimum_hp(count, tiers, scale_to=capacity if proportional else None)
+
+
+def is_priority_candidate(card):
+    hp = card.get("hp")
+    return (
+        type(card.get("count")) is int
+        and card["count"] == 1
+        and type(hp) in (int, float)
+        and 90 <= hp <= 100
+    )
+
+
+def is_limit(text):
+    compact = "".join(unicodedata.normalize("NFKC", text or "").split())
+    return "救援できるマルチバトルは最大3つまで" in compact or bool(
+        _EN_LIMIT.search(compact)
+    )
+
+
+def is_result(text, url):
+    fragment = urlsplit(url or "").fragment
+    return fragment.split("/", 1)[0] == "result_multi" or any(
+        marker in (text or "") for marker in RESULT_MARKERS
+    )
+
+
+def _fold(text):
+    return " ".join(
+        unicodedata.normalize("NFKC", text or "").casefold().replace("ö", "oe").split()
+    )
+
+
+def find_anim_marker(text, markers):
+    current = _fold(text)
+    return next((m for m in markers if m and m.strip() and _fold(m) in current), None)
+
+
+def anim_skip_reason(text, skips, waited, force_due, *, markers, maximum):
+    if skips >= maximum:
+        return None
+    marker = find_anim_marker(text, markers)
+    if marker:
+        return f"畫面出現「{marker}」"
+    if force_due:
+        return f"等 {waited:.0f}s 還沒轉回合"
+    return None
+
+
+def room_keys(cards):
+    """Ignore countdown ticks, transient HP and participant changes during a refresh."""
+    return tuple((r.get("name"), r.get("key")) for r in cards)

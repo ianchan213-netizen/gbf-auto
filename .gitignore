@@ -25,3 +25,13 @@ captcha_stop.json
 stop_*.png
 stop_*.json
 _page.png
+
+# Web console and runtime files
+*.pyc
+gbf_cdp.log
+webui_url.txt
+webui_startup.log
+config.json
+config.json.*.tmp
+gbf_cdp.log.*
+diagnostics/

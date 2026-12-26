@@ -165,13 +165,15 @@ class ThreeRaidTests(unittest.TestCase):
                     page.state()
                 page.tab.send.assert_not_called()
 
-    def test_exactly_one_ok_despite_changing_counts_and_one_wait(self):
+    @patch("cdp_engine.recent.wait_for_space")
+    def test_exactly_one_ok_despite_changing_counts_and_one_wait(self, gate):
         page = stub_page()
         page.pending_entry = True
         first = listing(text=EN_LIMIT + "\n2/6", ok=[239, 639])
         next_count = listing(text=EN_LIMIT + "\n3/6", ok=[239, 639])
-        page.tab.evaluate.side_effect = [first, first, next_count, listing()]
+        page.tab.evaluate.side_effect = [first, first, next_count, next_count, listing()]
         limits.handle_limit(page, (175, 175), Mock())
+        gate.assert_called_once()
         self.assertEqual(
             [c.args[1]["type"] for c in page.tab.send.call_args_list],
             ["mousePressed", "mouseReleased"],
@@ -179,11 +181,13 @@ class ThreeRaidTests(unittest.TestCase):
         page.sleep.assert_called_once_with(175)
         self.assertFalse(page.pending_entry)
 
-    def test_stuck_notice_refreshes_once_and_does_not_confirm_twice(self):
+    @patch("cdp_engine.recent.wait_for_space")
+    def test_stuck_notice_refreshes_once_and_does_not_confirm_twice(self, gate):
         page = stub_page(siete=True)
         dialog = listing(text=JP_LIMIT, ok=[240, 635])
-        page.tab.evaluate.side_effect = [dialog] * 5 + [listing(epoch=2)]
+        page.tab.evaluate.side_effect = [dialog] * 6 + [listing(epoch=2)]
         limits.handle_limit(page, (175, 175), Mock())
+        gate.assert_called_once()
         self.assertEqual(
             [c.args[0] for c in page.tab.send.call_args_list],
             ["Input.dispatchMouseEvent", "Input.dispatchMouseEvent", "Page.reload"],
@@ -192,7 +196,7 @@ class ThreeRaidTests(unittest.TestCase):
     def test_unresolved_after_reload_does_not_loop(self):
         page = stub_page(siete=True)
         dialog = listing(text=JP_LIMIT, ok=[240, 635])
-        page.tab.evaluate.side_effect = [dialog] * 5 + [dict(dialog, epoch=2)]
+        page.tab.evaluate.side_effect = [dialog] * 6 + [dict(dialog, epoch=2)]
         with self.assertRaisesRegex(Unsafe, "仍显示"):
             limits.handle_limit(page, (1, 1), Mock())
         self.assertEqual(page.tab.send.call_count, 3)
@@ -212,12 +216,14 @@ class ThreeRaidTests(unittest.TestCase):
             limits.handle_limit(page, (1, 1), Mock())
         self.assertEqual(page.tab.send.call_count, 2)
 
+    @patch("cdp_engine.recent.wait_for_space")
     @patch("cdp_engine.session.run_session")
-    def test_english_controller_resumes_after_limit(self, run):
+    def test_english_controller_resumes_after_limit(self, run, gate):
         page = stub_page()
         dialog = listing(text=EN_LIMIT, ok=[239, 639])
-        page.tab.evaluate.side_effect = [dialog] * 4 + [rooms(bus(2, 80))] * 2
+        page.tab.evaluate.side_effect = [dialog] * 5 + [rooms(bus(2, 80))] * 2
         Controller(page, EN, Mock()).run()
+        gate.assert_called_once()
         run.assert_called_once()
         self.assertEqual(page.tab.send.call_count, 2)
 

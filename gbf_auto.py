@@ -6,6 +6,8 @@ from ctypes import wintypes
 import numpy as np
 from PIL import ImageGrab, Image
 
+from cdp_engine import policy
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 UIA = os.path.join(HERE, 'uia.ps1')
 TMP = os.path.join(HERE, '_text.tmp')
@@ -18,7 +20,7 @@ CFG = {
     'raid': 'シエテＨＬ',
     'window_title': ('グランブルー', 'Chrome'),
     # (人數上限, 最低 HP%)；人數越少越可以接受低血線
-    'hp_thresholds': ((2, 50), (4, 70), (99, 90)),
+    'hp_thresholds': policy.DEFAULT_TIERS,
     'unknown_screen_limit': 15,      # 連續 unknown screen 幾次就放棄這一輪
     'save_captcha_screenshot': False,  # 只在本機明確啟用
     'captcha_markers': ('access verification', 'enter the verification below',
@@ -499,16 +501,9 @@ def turn_sim(img):
     return float((a * REF_NORM).mean())
 
 def ok_cand(v):
-    hp, ym = v.get('hp'), v.get('ym')
-    if hp is None or ym is None:
-        return False
-    n = v['count']
-    if n <= 0 or n >= 6:          # 0 或 6/6 滿員都不點擊
-        return False
-    for max_n, min_hp in CFG['hp_thresholds']:
-        if n <= max_n:
-            return hp >= min_hp
-    return hp >= CFG['hp_thresholds'][-1][1]
+    return v.get('ym') is not None and policy.eligible(
+        v.get('count'), v.get('hp'), 6, CFG['hp_thresholds'], proportional=False)
+
 
 def do_bookmark(hwnd=None):
     desk = _desk.get()
@@ -638,9 +633,7 @@ def press_page_down(hwnd):
     time.sleep(rnd(0.01, 0.04))
     return True
 
-def is_priority_candidate(v):
-    """1/6 且 HP >= 90% 優先；沒有才用 ok_cand 原規則。"""
-    return v['count'] == 1 and v['hp'] is not None and v['hp'] >= 90
+is_priority_candidate = policy.is_priority_candidate
 
 
 def find_candidate_on_list(hwnd, txt, max_scrolls=None):

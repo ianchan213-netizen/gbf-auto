@@ -9,8 +9,8 @@ import gbf_auto as legacy
 from raid_session import Stalled, ep_notice, is_finder
 from raid_vision import Unsafe, party_check
 
-from . import finder
-from .battle import battle_page, full_turn
+from . import finder, panel, water
+from .battle import battle_page, full_turn, water_turn
 from .entry import confirm_entry
 from .page import ASSIST, PENDING, supporter
 
@@ -86,6 +86,10 @@ class Siete:
         page.sleep(1)
         if not self.select():
             return False
+        return self.enter(english, seofon=True, name="七剑")
+
+    def enter(self, english, *, seofon, name):
+        page = self.page
         confirmed = False
         if english:
             confirm_entry(
@@ -93,8 +97,8 @@ class Siete:
                 lambda im: party_check(im, False),
                 self.emit,
                 time.monotonic,
-                "七剑 · 已核对英文编成页，沿用当前队伍",
-                seofon=True,
+                f"{name} · 已核对英文编成页，沿用当前队伍",
+                seofon=seofon,
             )
             confirmed = True
         for _ in range(80):
@@ -112,7 +116,7 @@ class Siete:
                         raise
                     page.pending_entry = True
                     confirmed = True
-                    self.emit("七剑 · 已确认当前编成，等待入场")
+                    self.emit(f"{name} · 已确认当前编成，等待入场")
                 continue
             if battle_page(state) or state["done"]:
                 if not confirmed:
@@ -148,3 +152,45 @@ class Siete:
             else:
                 raise Stalled("未能确认结算")
         self.back()
+
+
+class CurrentFinder(Siete):
+    """Use the same confirmation and FULL paths without choosing a preset."""
+
+    target = None
+
+    def prepare(self):
+        if self.target is not None:
+            return
+        state = panel.wait_list(self.page)
+        self.target = panel.Target.read(state)
+        using_water = self.target.use_water(self.opts.game)
+        if using_water:
+            water.reference()
+        action = "核对水大巴 Set A 和 READY" if using_water else "沿用当前队伍 FULL"
+        self.emit(f"已锁定 {self.target.label} · {action}")
+
+    def wait_list(self):
+        return panel.wait_list(self.page, self.target)
+
+    def one(self):
+        self.prepare()
+        if not panel.search(
+            self.page, self.target, self.opts.game, self.emit, self.handle_limit
+        ):
+            return False
+        if self.target.use_water(self.opts.game):
+            confirm_entry(
+                self.page,
+                water.party,
+                self.emit,
+                time.monotonic,
+                "水大巴 · 已核对 Set A 水队",
+            )
+            water_turn(self.page, self.emit)
+            return True
+        return self.enter(
+            self.target.english,
+            seofon=self.target.name == finder.SEOFON,
+            name=self.target.name,
+        )

@@ -1,0 +1,40 @@
+{
+  "url": "challenges\\.cloudflare\\.com|/cdn-cgi/(?:challenge-platform|l/chk_)|recaptcha|hcaptcha|captcha|geo\\.captcha-delivery\\.com|/_sec/cp_challenge/|perimeterx|datadome|access[-_/]?verification|challenge-platform",
+  "selectors": [
+    "[class*=\"captcha\" i]",
+    "[id*=\"captcha\" i]",
+    "[data-sitekey]",
+    ".g-recaptcha",
+    "#cf-wrapper",
+    "#challenge-form",
+    "[id*=challenge-form]",
+    "input[placeholder*=\"verification\" i]",
+    "input[placeholder*=\"認証\"]",
+    "input[aria-label*=\"verification\" i]",
+    "input[aria-label*=\"認証\"]",
+    "textarea[placeholder*=\"verification\" i]",
+    "textarea[placeholder*=\"認証\"]",
+    "textarea[aria-label*=\"verification\" i]",
+    "textarea[aria-label*=\"認証\"]"
+  ],
+  "markers": [
+    "access verification",
+    "enter the verification below",
+    "enter verification here",
+    "players who have continuously accessed the game",
+    "required to verify access",
+    "画像認証",
+    "認証文字を入力してください",
+    "verify you are human",
+    "just a moment",
+    "checking your browser",
+    "captcha",
+    "recaptcha",
+    "hcaptcha",
+    "cf-challenge",
+    "ロボットではありません",
+    "人機驗證",
+    "驗證碼",
+    "請完成驗證"
+  ]
+}

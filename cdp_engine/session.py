@@ -9,7 +9,7 @@ from raid_session import Options, Stalled, is_finder, run_session
 from raid_vision import Unsafe, party_check, scan
 from siete_session import SieteOptions
 
-from . import browser, finder, siete, water
+from . import browser, finder, panel, siete, water
 from .battle import full_turn, water_turn
 from .entry import confirm_entry, dimensions, inspect_entry
 from .limits import BackupLimit, handle_limit, has_limit
@@ -18,13 +18,14 @@ from .page import ASSIST, Page, loading, supporter
 
 @dataclass(frozen=True)
 class Config:
-    game: Options | SieteOptions | None
+    game: Options | SieteOptions | panel.Current | None
     full: bool = False
     skip_cutin: bool = True
     cleanup: bool = False
     maximum: int = 0
     water_pbhl: bool = False
     tiered_pbhl: bool = False
+    auto_resume: bool = False
 
     def __post_init__(self):
         if self.tiered_pbhl and (
@@ -44,7 +45,7 @@ class Config:
             raise ValueError("场数上限应为 0–9999，0 表示不限")
 
 
-def redetect(page, config, emit):
+def redetect(page, config, emit, *, target=None):
     """At most one F5 and one return to assist. No implicit entry confirmation."""
     before = page.state(recovery=True)
     if before["done"] or not before.get("epoch"):
@@ -60,6 +61,9 @@ def redetect(page, config, emit):
         raise Unsafe("刷新后仍无响应，停止重试")
     emit("返回救援列表，重新检测副本")
     page.navigate(ASSIST, recovery=True)
+    if isinstance(config.game, panel.Current):
+        panel.preview(panel.wait_list(page, target), config.game, emit)
+        return
     for _ in range(40):
         page.sleep(0.5)
         state = page.state("list")
@@ -109,8 +113,15 @@ class Controller:
 
     def run(self):
         cfg = self.config
-        jp = isinstance(cfg.game, SieteOptions)
-        script = siete.Siete(self.page, cfg, self.emit) if jp else None
+        dynamic = isinstance(cfg.game, panel.Current)
+        if dynamic:
+            script = siete.CurrentFinder(self.page, cfg, self.emit)
+            if cfg.auto_resume:
+                self.page.break_notice = self.emit
+        elif isinstance(cfg.game, SieteOptions):
+            script = siete.Siete(self.page, cfg, self.emit)
+        else:
+            script = None
         english = {}
         if cfg.water_pbhl:
             water.reference()
@@ -118,7 +129,7 @@ class Controller:
                 "verify_party": water.party,
                 "wait_entry": lambda: water_turn(self.page, self.emit),
             }
-        cleanup_due = jp and cfg.cleanup
+        cleanup_due = script is not None and cfg.cleanup
         while True:
             self.page.check()
             try:
@@ -128,11 +139,22 @@ class Controller:
                     self.page.sleep(0.5)
                 else:
                     raise Stalled("救援页面长时间没有响应")
-                if jp:
+                if script is not None:
+                    if dynamic:
+                        script.prepare()
+                        if cfg.auto_resume:
+                            self.page.scheduled_break()
+                            # Never act on the pre-break snapshot or reset the
+                            # pinned target, encounter counter or recovery budget.
+                            if cleanup_due:
+                                script.wait_list()
                     if cleanup_due:
-                        initial = self.page.state("list")
-                        if not siete.is_list(initial) or initial["ok"]:
-                            raise Unsafe("请先选中 Seofon (Impossible) 或 シエテＨＬ")
+                        if not dynamic:
+                            initial = self.page.state("list")
+                            if not siete.is_list(initial) or initial["ok"]:
+                                raise Unsafe(
+                                    "请先选中 Seofon (Impossible) 或 シエテＨＬ"
+                                )
                         cleanup_due = False
                         script.cleanup()
                     if script.one():
@@ -152,19 +174,28 @@ class Controller:
                     )
                     return
             except BackupLimit:
-                bounds = cfg.game.max3_rest if jp else (175, 200)
+                bounds = cfg.game.max3_rest if script is not None else (175, 200)
                 handle_limit(self.page, bounds, self.emit)
                 continue
             except (Stalled, TimeoutError) as exc:
+                if dynamic and script.target is None:
+                    raise Unsafe(
+                        "还未确认 Finder 面板，请等待列表加载后重新开始"
+                    ) from exc
                 if self.recovered:
                     raise Unsafe("本次已恢复过一次，再次异常，已停止") from exc
                 self.recovered = True
                 self.emit(str(exc) if isinstance(exc, Stalled) else "页面响应超时")
                 try:
-                    redetect(self.page, cfg, self.emit)
+                    if dynamic:
+                        redetect(self.page, cfg, self.emit, target=script.target)
+                    else:
+                        redetect(self.page, cfg, self.emit)
                 except BackupLimit:
                     handle_limit(
-                        self.page, cfg.game.max3_rest if jp else (175, 200), self.emit
+                        self.page,
+                        cfg.game.max3_rest if script is not None else (175, 200),
+                        self.emit,
                     )
                     continue
                 if self.page.pending_entry:
@@ -176,13 +207,18 @@ def work(kind, config, emit, stop, clock, inspect_image):
     if kind not in ("join", "preview", "watch"):
         raise ValueError("不支持的 CDP 操作")
     jp = isinstance(config.game, SieteOptions)
+    dynamic = isinstance(config.game, panel.Current)
 
     def log(message):
         emit(message.replace("UI Automation", "CDP 页面文字"))
 
-    with closing(browser.connect()) as tab:
+    with closing(browser.connect(stop)) as tab:
         page = Page(
-            tab, stop, clock, siete=jp or kind == "watch", readonly=kind != "join"
+            tab,
+            stop,
+            clock,
+            siete=jp or dynamic or kind == "watch",
+            readonly=kind != "join",
         )
         if kind == "watch":
             emit("正在监测专用 Chrome 验证提示 · 按 F8 停止")
@@ -196,14 +232,17 @@ def work(kind, config, emit, stop, clock, inspect_image):
             if has_limit(current):
                 log("已达三场救援上限 · 只读检查未点击")
                 return
-            if jp and supporter(current):
+            if dynamic and not supporter(current):
+                panel.preview(page.state("panel"), config.game, log)
+                return
+            if (jp or dynamic) and supporter(current):
                 image = page.frame()
                 log(f"参战页只读检查 · {dimensions(current, image)}")
                 _, _, controls = inspect_entry(
                     current, image, lambda im: party_check(im, False), seofon=True
                 )
                 method = "网页及双按钮图像" if controls else "编成框及双按钮图像"
-                log(f"七剑 · {method}核对通过 · 未点击")
+                log(f"参战页 · {method}核对通过 · 未点击")
                 return
             if jp:
                 siete.preview(page.state("list"), log)

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -106,11 +107,33 @@ def game_socket(port, targets):
     return expected
 
 
-def connect():
-    port = endpoint(profile_dir())
+def connect(stop=None):
+    """Allow the initial blank tab to finish navigating without choosing a tab."""
+    if stop is None:
+        stop = threading.Event()
+    if stop.is_set():
+        raise Unsafe("用户已停止")
+    profile = profile_dir()
+    port = endpoint(profile)
     if not port:
         raise Unsafe("请先点「打开专用 Chrome」，手动登录并打开游戏")
     try:
-        return CDP(game_socket(port, _json(port, "/json/list")), timeout=5)
+        deadline = time.monotonic() + 10
+        for attempt in range(41):
+            targets = _json(port, "/json/list")
+            if stop.is_set():
+                raise Unsafe("用户已停止")
+            pages = [t for t in targets if t.get("type") == "page"]
+            # Only a wholly blank startup may be retried. Validate the exact
+            # origin, number of game tabs and socket before making a connection.
+            if any(t.get("url") not in ("", "about:blank") for t in pages):
+                return CDP(game_socket(port, targets), timeout=5)
+            if attempt == 40 or time.monotonic() >= deadline:
+                break
+            if stop.wait(0.25):
+                raise Unsafe("用户已停止")
+            if endpoint(profile) != port:
+                raise Unsafe("专用 Chrome 已变更，请重新检查窗口")
+        raise Unsafe("专用 Chrome 仍是空白页，请打开游戏后重试")
     except (OSError, ValueError, http.client.HTTPException) as exc:
         raise Unsafe("专用 Chrome 连接失败，请重新检查窗口") from exc

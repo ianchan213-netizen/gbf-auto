@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from cdp_engine.verification import prompt_present
 from raid_vision import (
     TEAM_BOXES,
     Unsafe,
@@ -70,7 +71,7 @@ def safe_text(text, *, siete=False, allow_transient=False):
     text = unicodedata.normalize("NFKC", text or "").replace("\ufffc", " ")
     if not text.strip():
         raise Unsafe("Chrome 未提供可读的游戏文字，已停止")
-    if VERIFICATION.search(text):
+    if VERIFICATION.search(text) or prompt_present(text):
         raise VerificationRequired()
     if BLOCK.search(text):
         raise Unsafe("出现验证、限制或维护提示，已停止。请自行检查游戏")
@@ -176,8 +177,11 @@ class BreakClock:
             self.last_minutes = self.choose(self.low, self.high)
             self.until = self.now() + 60 * self.last_minutes
 
+    def due(self):
+        return self.since is not None and self.elapsed() >= self.limit
+
     def check(self):
-        if self.since is not None and self.elapsed() >= self.limit:
+        if self.due():
             self.rest()
         if self.until is not None:
             raise Resting(f"本次休息 {self.last_minutes} 分钟，结束后请手动重新开始")

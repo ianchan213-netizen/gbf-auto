@@ -1,31 +1,22 @@
 // List, turn and cut-in fields adapted from gbf-cdp 87d7af8.
 // Called as a function. No state is stored on the game page.
 (request) => {
+  const rules = null/*__VERIFICATION__*/;
+  const challenge = new RegExp(rules.url, 'i');
+  if (challenge.test(location.href)) return {verification:true};
   if (location.origin !== 'https://game.granbluefantasy.jp') return {outside: true};
   const one = (selector, root = document) => root.querySelector(selector);
   const all = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-  const challenge = /captcha|challenge-platform|access[-_/]?verification|challenges\.cloudflare\.com/i;
-  if (challenge.test(location.href) ||
-      one('[class*="captcha" i],[id*="captcha" i],[data-sitekey],#challenge-form,#cf-wrapper') ||
-      all('iframe').some(f => challenge.test(f.src))) return {verification: true};
-  const visible = element => {
-    if (!element || element.closest('[inert],[aria-hidden="true"]')) return false;
-    const box = element.getBoundingClientRect();
-    if (element.checkVisibility && !element.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
-    const css = getComputedStyle(element);
-    return box.width > 1 && box.height > 1 && css.display !== 'none' &&
-      css.visibility !== 'hidden' && Number(css.opacity) > .1;
-  };
-  const center = el => {
-    if (!visible(el)) return null;
-    const r = el.getBoundingClientRect();
-    const x = r.left + r.width/2, y = r.top + r.height/2;
-    const hit = document.elementFromPoint(x,y);
-    const cover = hit && hit.matches?.('.prt-button-cover') && hit.parentElement === el.parentElement &&
-      el.parentElement && all('div.btn-multi-raid',el.parentElement).length === 1 && el.matches('div.btn-multi-raid');
-    if (!hit || (!el.contains(hit) && !cover) || el.matches('[disabled],[aria-disabled="true"]')) return null;
-    return [x,y];
-  };
+  if (rules.selectors.some(s => one(s)) || all('iframe').some(f => challenge.test(f.src))) {
+    return {verification:true};
+  }
+  const text = document.body?.innerText || '';
+  const normalized = text.normalize('NFKC').toLowerCase().replace(/\s+/g,' ');
+  if (rules.markers.some(m => normalized.includes(m))) return {verification:true};
+  /*__TARGET_CHECKS__*/
+  const visible = __displayed;
+  if ((null/*__FORM_JS__*/)(visible)) return {verification:true};
+  const center = __hitPoint;
   const uniquePoint = (selector) => {
     const pts = all(selector).map(center).filter(Boolean);
     return pts.length === 1 ? pts[0] : null;
@@ -45,13 +36,11 @@
     return {point: pts.length === 1 ? pts[0] : null, blocked: matches.length > 0 && pts.length !== 1};
   };
   const ok = control('.btn-usual-ok', 'OK');
-  const text = document.body?.innerText || '';
   const digits = all('#js-turn-num-count > div').map(e => /num-info(\d)/.exec(e.className)?.[1] || '').join('');
   const full = all('.btn-auto').find(visible);
   const result = {
     url: location.href, epoch: performance.timeOrigin, text,
     width: innerWidth, height: innerHeight, turn: Number(digits) || null,
-    done: location.hash.includes('result_multi') || /QUEST RESULT|バトルに勝利|獲得経験値/.test(text),
     full: center(full),
     active: !!full && full.matches('[aria-pressed="true"],.active,.on,.is-active,.btn-auto-on'),
     cutin: all('.txt-cutin-party,.prt-cutin').filter(e =>
@@ -74,15 +63,100 @@
   if (!box || box === document.documentElement) box = document.scrollingElement;
   const region = box && box !== document.scrollingElement ? box.getBoundingClientRect() : {top:0,bottom:innerHeight};
   result.cards = [];
-  if (request === 'list') {
+  if (['recent','recentTop','recentMore'].includes(request)) {
+    // The two tab labels exist on both views. Use visible controls and the
+    // contents of the selected view, not merely the presence of "Recent".
+    const clean = t => (t || '').normalize('NFKC').trim().replace(/\s+/g,' ');
+    const label = el => clean(el.getAttribute('data-button-name') ||
+      el.getAttribute('data-buton-name') || el.innerText || el.textContent);
+    const ui = all('button,a,[role="tab"],[role="button"],div,li,span').filter(el =>
+      !el.closest('.btn-multi-raid') && visible(el));
+    const tab = re => {
+      const matches = ui.filter(el => re.test(label(el)) && el.getBoundingClientRect().height < 150);
+      const active = matches.some(el => el.getAttribute('aria-selected') === 'true' ||
+        /(^|[\s_-])(active|selected|current|on)(?=$|[\s_-])/i.test(el.className || ''));
+      const points = matches.map(center).filter(Boolean).filter(([x,y],i,list) =>
+        list.findIndex(([u,v]) => Math.abs(u-x)<2 && Math.abs(v-y)<2) === i);
+      return {active,point:points.length===1 ? points[0] : null,exists:matches.length>0};
+    };
+    const recent = tab(/^(?:Recent|新着マルチ)$/i);
+    const finder = tab(/^(?:Finder|救援検索)$/i);
+    const presets = all('.btn-search-switch').some(visible);
+    const filters = ui.some(el => /^(?:Raids|マルチバトル|通常)$/i.test(label(el))) &&
+      ui.some(el => /^(?:Events?|イベント)$/i.test(label(el)));
+    const atRecent = !presets && !finder.active && (recent.active || filters);
+    const atFinder = !recent.active && (presets || finder.active);
+    const assist = location.hash === '#quest/assist' && /Backup Requests|救援依頼一覧/i.test(text);
+    result.view = assist && recent.exists && finder.exists && atRecent !== atFinder ?
+      (atRecent ? 'recent' : 'finder') : null;
+    result.recentTab = recent.point;
+    result.finderTab = finder.point;
+    result.busy = all('.prt-loading,.loading,[aria-busy="true"]').some(visible);
+    result.emptyList = /(?:no (?:raid )?(?:battles|backup requests|raids)(?: (?:are )?(?:available|found))?|参戦できるマルチバトルはありません|救援依頼はありません)[.。!]?(\s|$)/i.test(text);
+    result.recentRows = [];
+    if (result.view !== 'recent') return result;
+    const rows = cards.filter(visible);
+    // Exclude hidden Finder cards. The Recent list can use a different scroller.
+    let scroll = rows[0]?.parentElement;
+    while (scroll && scroll !== document.documentElement &&
+      (!/scroll|auto/.test(getComputedStyle(scroll).overflowY) || scroll.scrollHeight <= scroll.clientHeight+5))
+      scroll = scroll.parentElement;
+    if (!scroll || scroll === document.documentElement) scroll = document.scrollingElement;
+    const bounds = scroll && scroll !== document.scrollingElement ? scroll.getBoundingClientRect() :
+      {top:0,bottom:innerHeight};
+    result.scroll = Math.round(scroll?.scrollTop || 0);
+    result.more = !!scroll && scroll.scrollHeight-scroll.clientHeight > scroll.scrollTop+2;
+    result.viewport = [Math.max(0, bounds.top),Math.min(innerHeight,bounds.bottom)];
+    const marker = /^(?:Joined|参戦中|参戦済み?|参加中|参加済み?)$/i;
+    rows.forEach((row,i) => {
+      const r = row.getBoundingClientRect();
+      const fields = row.querySelectorAll ? all('div,span,img,i,em,b,strong', row) : [];
+      const joined = /(^|[\s_-])joined(?=$|[\s_-])/i.test(row.className || '') ||
+        fields.some(el => visible(el) &&
+          !el.closest('.txt-request,.txt-raid-name,.prt-request') &&
+          (/(^|[\s_-])(?:joined|participating)(?=$|[\s_-])/i.test(el.className || '') ||
+           [el.innerText,el.getAttribute('aria-label'),el.getAttribute('title'),el.getAttribute('alt')]
+             .some(t=>marker.test(clean(t)))));
+      const id = row.dataset.raidId || row.dataset.battleId;
+      const name = clean(field(row,'.txt-raid-name'));
+      result.recentRows.push({name, key:id ? 'raid:'+id : 'row:'+i+':'+name+':'+field(row,'.txt-request'),
+        joined, rect:[r.left,r.top,r.width,r.height].map(Math.round)});
+    });
+    if (request !== 'recent' && scroll && !result.busy && !result.ok && !result.dialog &&
+        !/認証|captcha|verification|最大[3３]つ|only provide backup|ログイン/i.test(text)) {
+      scroll.scrollTop = request === 'recentTop' ? 0 :
+        scroll.scrollTop + Math.max(1, Math.round(.72 * Math.min(innerHeight,scroll.clientHeight)));
+    }
+    return result;
+  }
+  const panel = request === 'panel';
+  if (panel) {
+    const tabs = all('.btn-search-switch').filter(visible);
+    const selected = tabs.filter(el => {
+      const current = el.getAttribute('aria-current');
+      return /(^|[\s_-])(active|selected|current|checked|on)(?=$|[\s_-])/i.test(el.className || '') ||
+        el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-pressed') === 'true' ||
+        (current && current !== 'false');
+    });
+    // Some versions show no active marker. The visible raid names must still agree.
+    result.panelVisible = tabs.length > 0;
+    result.slot = selected.length > 1 ? -1 : selected.length ?
+      Number(/(?:^|\s)slot([1-4])(?:\s|$)/.exec(selected[0].className)?.[1]) || null : null;
+    result.capacities = [];
+  }
+  if (request === 'list' || panel) {
     result.targets = [];
     cards.forEach((c,index) => {
       const name = field(c,'.txt-raid-name').normalize('NFKC').replace(/\s+/g,' ').replace(/^Lv\.?\s*[0-9]+\s+/i,'');
-      if (!['シエテHL','Seofon (Impossible)','Wings of Terror (Impossible)'].includes(name) || !visible(c)) return;
+      if (!visible(c) || !name) return;
+      if (!panel && !['シエテHL','Seofon (Impossible)','Wings of Terror (Impossible)'].includes(name)) return;
       result.targets.push(name);
-      const count = /(?:^|[^0-9])([0-9]{1,2})\s*\/\s*(6|30)(?![0-9])/.exec(field(c,'.prt-flees-in').normalize('NFKC'));
-      const capacity = name === 'Wings of Terror (Impossible)' ? 30 : 6;
-      const n = count && Number(count[2])===capacity && Number(count[1])<=capacity ? Number(count[1]) : null;
+      const countText = field(c,'.prt-flees-in').normalize('NFKC');
+      const count = /(?:^|[^0-9])([0-9]{1,2})\s*\/\s*([0-9]{1,2})(?![0-9])/.exec(countText);
+      const parsed = count && !/\b(?:EP|BP)\b/i.test(countText) ? Number(count[2]) : null;
+      const capacity = panel ? parsed : name === 'Wings of Terror (Impossible)' ? 30 : 6;
+      if (panel && parsed) result.capacities.push(parsed);
+      const n = count && parsed && parsed===capacity && Number(count[1])<=capacity ? Number(count[1]) : null;
       const hp = /^(\d+(?:\.\d+)?)%$/.exec(one('.prt-raid-gauge-inner', c)?.style.width || '');
       const rect = c.getBoundingClientRect();
       const point = center(c);

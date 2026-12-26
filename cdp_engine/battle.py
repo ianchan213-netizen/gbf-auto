@@ -1,21 +1,19 @@
 """One confirmed turn. A cut-in reload is independent of error recovery."""
 
 import re
-import unicodedata
 from urllib.parse import urlsplit
 
 from raid_session import Stalled
 from raid_vision import Unsafe
 
+from . import policy
 from .page import TargetChanged
 
-PERCIVAL = ("ケーニヒ・ベシュテレン", "koenig dekret")
+PERCIVAL = policy.PERCIVAL
 
 
 def percival_cutin(text):
-    label = unicodedata.normalize("NFKC", text or "").casefold().replace("ö", "oe")
-    label = " ".join(label.split())
-    return any(name in label for name in PERCIVAL)
+    return policy.find_anim_marker(text, PERCIVAL) is not None
 
 
 def battle_page(state):
@@ -59,7 +57,20 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
         if turn and first is None:
             first = turn
             battle_url = state["url"]
-        if skip_cutin and not refreshed and turn and percival_cutin(state.get("cutin")):
+        # The desktop option explicitly covers only one visible Percival animation.
+        reason = (
+            skip_cutin
+            and turn
+            and policy.anim_skip_reason(
+                state.get("cutin"),
+                int(refreshed),
+                0,
+                False,
+                markers=PERCIVAL,
+                maximum=1,
+            )
+        )
+        if reason:
             # One visible animation per battle, never match text in a skill description.
             old_document = state["epoch"]
             refreshed = True

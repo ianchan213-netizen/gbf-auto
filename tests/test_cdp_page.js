@@ -3,7 +3,11 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const source = fs.readFileSync(path.join(__dirname, '../cdp_engine/page.js'), 'utf8');
+const assets = name => fs.readFileSync(path.join(__dirname, '../cdp_engine', name), 'utf8');
+const checks = assets('targets.js').trim();
+const source = assets('page.js').replace('/*__TARGET_CHECKS__*/', () => checks)
+  .replace('null/*__FORM_JS__*/', () => assets('verification_form.js').trim())
+  .replace('null/*__VERIFICATION__*/', () => assets('verification.json'));
 const origin = 'https://game.granbluefantasy.jp';
 const objects = new Map();
 const hits = new Map();
@@ -16,20 +20,52 @@ const document = {
   elementFromPoint: (x,y) => hits.get(x+','+y),
 };
 const location = {origin, hash:'#quest/assist', href:origin+'/#quest/assist'};
-const probe = vm.runInNewContext('('+source+')', {
+const context = {
   document, location, performance:{timeOrigin:100}, innerWidth:590, innerHeight:900,
-  getComputedStyle:e=>({display:'block',visibility:'visible',opacity:e.hidden?'0':'1'})
-});
+  getComputedStyle:e=>({display:'block',visibility:'visible',opacity:e.hidden?'0':'1',pointerEvents:e.noPointer?'none':'auto'})
+};
+const probe = vm.runInNewContext('('+source+')', context);
+const canHit = vm.runInNewContext('(() => {'+checks+';return __interactable;})()', context);
 function element(x,y, text) {
   const el = {
-    dataset:{}, textContent:text, innerText:text,
+    nodeType:1, hasAttribute:()=>false, dataset:{}, textContent:text, innerText:text,
     closest:()=>null, contains:hit=>hit===el, matches:()=>false, querySelector:()=>null, getAttribute:()=>null,
     getBoundingClientRect:()=>({left:x-40,top:y-25,width:80,height:50}),
   };
   hits.set(x+','+y,el);
   return el;
 }
+// Test the exact code inlined by both clients, with an overlay and a nested action.
+const parent = element(210,60,'');
+parent.className='box btn-multi-raid';
+const gauge = element(105,60,'');
+gauge.parentElement=parent;
+const cover = element(105,60,'');
+cover.parentElement=parent;
+assert.equal(canHit(gauge),true);
+cover.tagName='BUTTON';
+assert.equal(canHit(gauge),false);
+cover.tagName='DIV';
+cover.parentElement=element(300,90,'');
+assert.equal(canHit(gauge),false);
+cover.parentElement=parent;
+gauge.noPointer=true;
+assert.equal(canHit(gauge),false);
+gauge.noPointer=false;
+parent.hasAttribute=k=>k==='inert';
+assert.equal(canHit(gauge),false);
+parent.hasAttribute=()=>false;
+gauge.closest=selector=>selector.includes('disabled') ? gauge : null;
+assert.equal(canHit(gauge),false);
+gauge.closest=()=>null;
+hits.delete('105,60');
+assert.equal(canHit(gauge),false);
+const lookup = document.elementFromPoint;
+document.elementFromPoint=()=>{throw new Error('document changed');};
+assert.equal(canHit(gauge),false);
+document.elementFromPoint=lookup;
 const card = element(230,445,'');
+card.className='btn-multi-raid';
 const fields = {
   '.txt-raid-name':{textContent:'シエテＨＬ'},
   '.txt-request':{textContent:'room'},
@@ -59,6 +95,25 @@ assert.equal(probe('list').cards[0].count,1);
 assert.equal(probe('list').cards[0].capacity,6);
 fields['.txt-raid-name'].textContent='Wings of Terror';
 assert.equal(probe('list').cards.length,0);
+// Dynamic selection reads the visible game preset without switching tabs.
+const tab = element(310,240,'');
+tab.className='btn-search-switch slot3 active';
+objects.set('.btn-search-switch',[tab]);
+fields['.txt-raid-name'].textContent='Lv. 200   別のボスＨＬ';
+fields['.prt-flees-in'].textContent='３ / １８';
+assert.equal(probe('panel').panelVisible,true);
+assert.equal(probe('panel').slot,3);
+assert.equal(probe('panel').cards[0].name,'別のボスHL');
+assert.equal(probe('panel').cards[0].capacity,18);
+assert.equal(probe('panel').cards[0].count,3);
+tab.className='btn-search-switch slot3';
+assert.equal(probe('panel').slot,null);
+tab.getAttribute=key=>key==='aria-selected'?'true':null;
+assert.equal(probe('panel').slot,3);
+fields['.prt-flees-in'].textContent='EP 1/2';
+assert.equal(probe('panel').cards[0].count,null);
+assert.equal(probe('panel').capacities.length,0);
+fields['.prt-flees-in'].textContent='1/6';
 fields['.txt-raid-name'].textContent='シエテＨＬ';
 element(230,445,'overlay');
 assert.equal(probe('list').cards.length,0);
@@ -73,6 +128,23 @@ document.body.innerText='救援依頼一覧 新着マルチ 救援検索 シエ�
 probe('next');
 assert.equal(box.scrollTop,765);
 probe('top');
+for (const src of ['https://example.invalid/captcha', 'https://example.invalid/_sec/cp_challenge/',
+                   'https://example.invalid/cdn-cgi/l/chk_123', 'https://challenges.cloudflare.com/']) {
+  objects.set('iframe',[{src}]);
+  assert.equal(probe('next').verification,true);
+  assert.equal(box.scrollTop,0);
+}
+objects.delete('iframe');
+objects.set('#challenge-form',[{}]);
+assert.equal(probe('next').verification,true);
+objects.delete('#challenge-form');
+const priorText=document.body.innerText;
+for (const label of ['Just a Moment', 'Checking your browser', 'ロボットではありません', '請完成驗證']) {
+  document.body.innerText=priorText+' '+label;
+  assert.equal(probe('next').verification,true);
+  assert.equal(box.scrollTop,0);
+}
+document.body.innerText=priorText;
 objects.set('iframe',[{src:'https://example.invalid/captcha'}]);
 assert.equal(probe('next').verification,true);
 assert.equal(box.scrollTop,0);
@@ -114,8 +186,85 @@ const container=element(281,245,skill.textContent);
 container.querySelector=()=>skill;
 objects.set('.txt-cutin-party,.prt-cutin',[container,skill]);
 assert.equal(probe('state').cutin,skill.textContent);
+skill.noPointer=true;
+assert.equal(probe('state').cutin,skill.textContent);
 skill.hidden=true;
 assert.equal(probe('state').cutin,'');
 location.origin='https://example.invalid';
 assert.equal(probe('state').outside,true);
 console.log('CDP list, scroll, challenge stop, FULL, turn and visible cut-in checks passed.');
+
+// Recent can contain several copies of one raid. A name, the player's
+// display name and a 6/6 label must not be treated as Joined badges.
+location.origin=origin;
+objects.clear();
+location.href=origin+'/#quest/assist';
+location.hash='#quest/assist';
+document.body.innerText="Backup Requests Recent Finder Raids Event";
+const recentButton=element(107,220,"Recent");
+const finderButton=element(347,220,"Finder");
+const uiSelector='button,a,[role="tab"],[role="button"],div,li,span';
+const filters=[element(120,299,"Raids"),element(348,299,"Event")];
+objects.set(uiSelector,[recentButton,finderButton,...filters]);
+const cost=element(371,450,"6/6");
+const badge=element(371,580,"Joined");
+const hidden=element(371,600,"Joined");
+hidden.hidden=true;
+const icon=element(371,710,"");
+icon.className="ico-joined";
+const host=element(371,840,"Joined");
+host.closest=sel=>sel.includes('.txt-request')?{}:null;
+const shown=[cost,badge,icon,host,hidden].map((marker,i)=>{
+ const row=element(221,450+i*130,"Seofon");
+ row.querySelector=s=>s==='.txt-raid-name'?{textContent:"Seofon (Impossible)"}:null;
+ row.querySelectorAll=()=>[marker];
+ row.dataset.raidId=String(100+i);
+ return row;
+});
+objects.set('div.btn-multi-raid',shown);
+const recentView=probe('recent');
+assert.equal(recentView.view,"recent");
+assert.deepEqual([...recentView.finderTab],[347,220]);
+assert.deepEqual([...recentView.recentRows].map(x=>x.joined),[false,true,true,false,false]);
+objects.set(uiSelector,[recentButton,finderButton]);
+assert.equal(probe('recent').view,null);
+objects.set('.btn-search-switch',[element(224,330,"1st")]);
+assert.equal(probe('recent').view,"finder");
+assert.equal(probe('recent').recentRows.length,0);
+objects.delete('.btn-search-switch');
+recentButton.innerText="新着マルチ";
+finderButton.innerText="救援検索";
+recentButton.className="tab active";
+document.body.innerText="救援依頼一覧 新着マルチ 救援検索";
+badge.innerText="参戦中";
+assert.equal(probe('recent').recentRows[1].joined,true);
+document.body.innerText+=" CAPTCHA";
+box.scrollTop=0;
+assert.equal(probe('recentMore').verification,true);
+assert.equal(box.scrollTop,0);
+console.log('Recent tab detection and Joined markers OK.');
+objects.clear();
+document.body.innerText='Backup Requests Recent Finder';
+const promptField=element(200,530,'');
+promptField.tagName='INPUT';
+promptField.type='text';
+Object.defineProperty(promptField, 'value', {get:()=>{throw Error('field must not be read');}});
+const sendButton=element(352,530,'Send');
+sendButton.tagName='BUTTON';
+const formSelector='input, textarea, button, [role="button"]';
+objects.set(formSelector,[promptField, sendButton]);
+assert.equal(probe('state').verification,true);
+assert.equal(probe('next').verification,true);
+assert.equal(box.scrollTop,0);
+sendButton.textContent='送信';
+assert.equal(probe('recent').verification,true);
+sendButton.hidden=true;
+assert.equal(probe('state').verification,undefined);
+promptField.getAttribute=k=>k==='placeholder'?'Enter verification here':null;
+assert.equal(probe('state').verification,true);
+objects.clear();
+for(const text of ['Players who have continuously accessed the game', 'Required to verify access', '画像認証', '認証文字を入力してください']) {
+  document.body.innerText=text;
+  assert.equal(probe('state').verification,true);
+}
+console.log('Verification form and partial text checks OK.');

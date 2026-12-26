@@ -15,9 +15,12 @@ from PIL import Image
 from raid_session import TRANSIENT, Stalled, is_finder, safe_text
 from raid_vision import Unsafe, VerificationRequired, check_heading
 
-from . import notice
+from . import notice, policy
 from .browser import ORIGIN, official
 from .limits import BackupLimit, has_limit, is_limit
+from .targets import with_targets
+from .transport import CDPCancelled
+from .verification import FORM_JS, RULES, challenge_signals
 
 ASSIST = ORIGIN + "/#quest/assist"
 PENDING = ASSIST + "/unclaimed"
@@ -48,7 +51,11 @@ def supporter_controls(state):
     return tuple(state["cancel"]), tuple(state["ok"])
 
 
-PROBE = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
+PROBE = (
+    with_targets(Path(__file__).with_suffix(".js").read_text(encoding="utf-8"))
+    .replace("null/*__VERIFICATION__*/", json.dumps(RULES, ensure_ascii=False))
+    .replace("null/*__FORM_JS__*/", FORM_JS)
+)
 LOGIN = re.compile(
     r"ログインするアカウント|ゲーム初期設定|ログインしてください|sign in to|log in to|login required|ログイン.{0,10}キャンセル|"
     r"^\s*(?:(?:sign|log)\s*in|ログイン)\s*$",
@@ -77,7 +84,7 @@ def validate(data, *, siete, recovery=False):
         or (data.get("url") and not official(data["url"]))
     ):
         raise Unsafe("离开了游戏页面，已断开")
-    if data.get("verification"):
+    if data.get("verification") or challenge_signals(data):
         raise VerificationRequired()
     if not official(data.get("url")):
         raise Unsafe("无法确认游戏网址")
@@ -92,6 +99,7 @@ def validate(data, *, siete, recovery=False):
         )
     else:
         data["text"] = ""
+    data["done"] = bool(data.get("done")) or policy.is_result(text, data["url"])
     return data
 
 
@@ -105,38 +113,90 @@ class Page:
         self.last_frame = None
         self.reload_epoch = None
         self.pending_entry = False
+        self.break_notice = None
 
     def check(self):
-        self.clock.check()
+        # Timed automatic breaks happen only at a list boundary. A manual
+        # break or user stop always takes immediate priority.
+        if self.break_notice is None or self.clock.until is not None:
+            self.clock.check()
         if self.stop.is_set():
             raise Unsafe("用户已停止")
         if self.tab.closed:
             raise Unsafe("与专用 Chrome 的连接已断开")
 
+    def scheduled_break(self):
+        if self.break_notice is None or not self.clock.due():
+            return
+        self.check()
+        if self.pending_entry:
+            raise Unsafe("参战结果未确认，不自动恢复")
+        self.clock.rest()
+        self.break_notice(
+            f"定时休息 {self.clock.last_minutes} 分钟 · 结束后复查当前列表"
+        )
+        while self.clock.left() > 0:
+            if self.stop.wait(min(0.25, self.clock.left())) or self.tab.closed:
+                raise Unsafe("已取消定时恢复")
+        if self.stop.is_set() or self.tab.closed:
+            raise Unsafe("已取消定时恢复")
+        self.clock.start()
+        self.check()
+        self.break_notice("休息结束 · 正在重新核对游戏页面")
+
     def sleep(self, seconds):
-        deadline = time.monotonic() + seconds
+        start = time.monotonic()
+        deadline = start + seconds
+        next_check = start + 10
         while True:
             self.check()
-            left = deadline - time.monotonic()
-            if left <= 0:
+            now = time.monotonic()
+            if now >= deadline:
                 return
-            self.stop.wait(min(0.1, left))
+            if now >= next_check:
+                # The three-raid cooldown may last minutes. Only observe it here.
+                self.state(allow_limit=True, recovery=True)
+                next_check = now + 10
+                continue
+            self.stop.wait(min(0.1, deadline - now))
 
     def state(self, request="state", *, recovery=False, allow_limit=False):
         self.check()
-        if request not in {"list", "state", "top", "next"}:
+        if request not in {
+            "list",
+            "state",
+            "panel",
+            "top",
+            "next",
+            "recent",
+            "recentTop",
+            "recentMore",
+        }:
             raise ValueError("unknown page operation")
+        if request in {"recentTop", "recentMore"}:
+            self._writable()
+            before = self.state("recent")
+            if (
+                before["url"] != ASSIST
+                or before.get("view") != "recent"
+                or before.get("dialog")
+                or before.get("ok")
+                or before.get("busy")
+            ):
+                raise Unsafe("Recent 列表已变化，未滚动")
         if request in {"top", "next"}:
             self._writable()
             self.state("list")
         expression = f"({PROBE})({json.dumps(request)})"
         for attempt in range(3):
             try:
-                data = self.tab.evaluate(expression)
+                data = self.tab.evaluate(expression, cancel_event=self.stop)
                 break
+            except CDPCancelled as exc:
+                raise Unsafe("用户已停止") from exc
             except RuntimeError as exc:
                 # A navigation may replace the document while a read is in flight.
-                if request not in {"state", "list"} or not re.search(
+                if request not in {"state", "list", "panel", "recent"} or not re.search(
                     r"Execution context was destroyed|Cannot find context",
                     str(exc),
                     re.IGNORECASE,
@@ -196,10 +256,14 @@ class Page:
             raise Unsafe("只读检查禁止操作页面")
 
     def _capture(self):
-        raw = self.tab.send(
-            "Page.captureScreenshot",
-            {"format": "png", "fromSurface": True, "captureBeyondViewport": False},
-        )
+        try:
+            raw = self.tab.send(
+                "Page.captureScreenshot",
+                {"format": "png", "fromSurface": True, "captureBeyondViewport": False},
+                cancel_event=self.stop,
+            )
+        except CDPCancelled as exc:
+            raise Unsafe("用户已停止") from exc
         self.check()
         with Image.open(
             io.BytesIO(base64.b64decode(raw["data"], validate=True))
@@ -223,11 +287,59 @@ class Page:
         self.check()
         return image
 
-    def _dispatch(self, point, state):
+    def _dispatch(self, point, state, *, recheck_row=None):
         self._writable()
         x, y = point
         if not (0 < x < state["width"] and 0 < y < state["height"]):
             raise Unsafe("目标不在游戏可见区域内")
+        # A verification form may appear during OCR or target checking.
+        # Always re-read immediately before pressing, never between down and up.
+        request = (
+            "recent"
+            if "view" in state
+            else "panel"
+            if "panelVisible" in state
+            else "list"
+            if recheck_row
+            else "state"
+        )
+        guard = self.state(request, allow_limit=has_limit(state))
+        if has_limit(guard) != has_limit(state) or any(
+            guard.get(key) != state.get(key)
+            for key in (
+                "url",
+                "epoch",
+                "turn",
+                "width",
+                "height",
+                "ok",
+                "dialog",
+                "done",
+                "view",
+                "slot",
+                "capacities",
+                "active",
+                "full",
+                "cutin",
+                "cancel",
+                "controlsBlocked",
+                "pending",
+                "refresh",
+            )
+        ):
+            raise Unsafe("点击前页面发生变化，已取消")
+        if request == "panel" and guard.get("targets") != state.get("targets"):
+            raise Unsafe("点击前 Finder 副本已变化")
+        if recheck_row is not None and tuple(recheck_row(guard)["point"]) != tuple(
+            point
+        ):
+            raise TargetChanged("房间位置发生变化，未点击")
+        if "view" in state and any(
+            guard.get(k) != state.get(k)
+            for k in ("recentRows", "recentTab", "finderTab", "busy")
+        ):
+            raise Unsafe("点击前 Recent 列表已变化，已取消")
+        self._writable()
         args = {"x": x, "y": y, "button": "left", "clickCount": 1}
         self.tab.send(
             "Input.dispatchMouseEvent", dict(args, type="mousePressed", buttons=1)
@@ -337,11 +449,45 @@ class Page:
         self._dispatch(latest["ok"], latest)
         return True
 
+    def switch_assist(self, state, destination):
+        """Only the opposite, uniquely hit-tested tab on a settled Assist view."""
+        self._writable()
+        source = {"recent": "finder", "finder": "recent"}.get(destination)
+        field = destination + "Tab"
+        latest = self.state("recent")
+        if (
+            not source
+            or state.get("view") != source
+            or state.get("url") != ASSIST
+            or not state.get(field)
+            or any(
+                s.get(k)
+                for s in (state, latest)
+                for k in ("dialog", "ok", "done", "busy")
+            )
+            or any(
+                state.get(k) != latest.get(k)
+                for k in ("url", "epoch", "view", "width", "height", field)
+            )
+            or (
+                destination == "finder"
+                and state.get("recentRows") != latest.get("recentRows")
+            )
+        ):
+            raise Unsafe("救援页面或标签位置已变化，未切换")
+        self._dispatch(latest[field], latest)
+
     def press(self, state, field):
         self._writable()
         if field not in {"ok", "full", "refresh", "pending"}:
             raise Unsafe("未知按钮")
-        latest = self.state()
+        if field == "refresh" and "panelVisible" in state:
+            from .panel import Target
+
+            latest = self.state("panel")
+            Target.read(state).require(latest)
+        else:
+            latest = self.state()
         if (
             not state.get(field)
             or latest.get(field) != state[field]
@@ -373,8 +519,17 @@ class Page:
                 raise Unsafe("确认信息已变化")
         self._dispatch(latest[field], latest)
 
-    def select_row(self, old, *, pbhl=False):
+    def select_row(self, old, *, pbhl=False, panel=None, tiered=True):
         self._writable()
+        if panel is not None:
+            state = self.state("panel")
+            row = panel.recheck(old, state, tiered)
+            self._dispatch(
+                row["point"],
+                state,
+                recheck_row=lambda current: panel.recheck(old, current, tiered),
+            )
+            return
         state = self.state("list")
         from .finder import on_list, recheck
 
@@ -382,11 +537,24 @@ class Page:
             raise Unsafe("列表已被对话框遮挡")
 
         row = recheck(old, state["cards"], pbhl)
-        self._dispatch(row["point"], state)
+        self._dispatch(
+            row["point"],
+            state,
+            recheck_row=lambda current: recheck(old, current["cards"], pbhl),
+        )
 
     def reload(self, previous, *, recovery=False, limit=False):
         self._writable()
-        current = self.state(recovery=recovery, allow_limit=limit)
+        if previous.get("view") == "recent":
+            current = self.state("recent")
+            if (
+                current.get("view") != "recent"
+                or current.get("dialog")
+                or current.get("busy")
+            ):
+                raise Unsafe("Recent 页面已切换，未刷新")
+        else:
+            current = self.state(recovery=recovery, allow_limit=limit)
         limit_ok = limit and has_limit(previous) and has_limit(current)
         if limit and not limit_ok:
             raise Unsafe("上限提示已变化，未刷新")

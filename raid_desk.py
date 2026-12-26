@@ -9,13 +9,21 @@ import os
 import queue
 import sys
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
 
-from cdp_engine import browser, session as cdp_session, water, notice
+from cdp_engine import (
+    browser,
+    panel as finder_panel,
+    session as cdp_session,
+    water,
+    notice,
+)
 
-from raid_session import BreakClock, Options, run_session
+from cdp_engine.verification import alert_async
+from raid_session import BreakClock, Options, run_session, is_finder, safe_text
 from raid_vision import (
     TEAM_FILE,
     Unsafe,
@@ -29,6 +37,20 @@ from raid_vision import (
 )
 from siete_session import SieteOptions, SieteSession, WINDOW
 from windows_local import Desktop, dpi_aware
+
+
+@dataclass(frozen=True)
+class Foreground:
+    english: Options
+    japanese: SieteOptions
+
+    def resolve(self, text):
+        text = safe_text(text, siete=True)
+        jp = "救援検索" in text and "救援依頼一覧" in text and "シエテHL" in text
+        en = is_finder(text) and self.english.profile["title"] in text
+        if jp == en:
+            raise Unsafe("前台仅支持英文大巴或日文七剑，请检查已选列表")
+        return self.japanese if jp else self.english
 
 
 def inspect_image(im, options, text=""):
@@ -89,6 +111,8 @@ def inspect_image(im, options, text=""):
             "吻合 · 已登记的本地队伍",
             "六个角色、主召和主手均通过图像核对",
         ]
+    if isinstance(options, finder_panel.Current):
+        return ["截图无法核对当前面板，请用「只读检查窗口」读取 Finder 的副本和人数"]
     cards, mode, _ = scan(im, options.profile, text)
     hit = choose(cards, tiered=options.profile.get("tiered", False))
     return (
@@ -116,7 +140,7 @@ class Desk:
         from tkinter import ttk
 
         self.root = root
-        root.title("GBF   /   救援助手   ·   双语搜怪版 2")
+        root.title("GBF   /   救援助手   ·   当前面板版 4")
         root.configure(bg="#f1f4f8")
         root.resizable(True, True)
         root.minsize(600, 665)
@@ -127,19 +151,18 @@ class Desk:
         self.clock = BreakClock()
         self.finished = False
         self.profiles = load_profiles()
-        self.keys = list(self.profiles)
-        self.hp = tk.IntVar(value=self.profiles[self.keys[0]]["min_hp"])
+        self.hp = tk.IntVar(value=self.profiles["pbhl"]["min_hp"])
         self.minutes = tk.IntVar(value=45)
         self.fire = tk.BooleanVar(value=False)
         self.repeat = tk.BooleanVar(value=False)
         self.refresh = tk.BooleanVar(value=False)
-        self.tiered = tk.BooleanVar(value=True)
         self.status = tk.StringVar(value="就绪 · 尚未操作游戏")
         self.timing = tk.StringVar(value="00:00")
         self.label = tk.StringVar(value="本地运行时长")
-        self.mode = tk.StringVar(value="finder")
+        self.auto_resume = tk.BooleanVar(value=True)
+        self.auto_run = False
+        self.follow_tiers = tk.BooleanVar(value=True)
         self.backend = tk.StringVar(value="cdp")
-        self.english_full = tk.BooleanVar(value=False)
         self.water_profile = tk.BooleanVar(value=water.FILE.is_file())
         self.skip_cutin = tk.BooleanVar(value=True)
         self.cleanup = tk.BooleanVar(value=False)
@@ -213,40 +236,14 @@ class Desk:
             cursor="hand2",
         )
         self.chrome_btn.pack(side="right")
-        tabs = tk.Frame(root, bg="#e0e9f2", padx=3, pady=3)
-        tabs.pack(fill="x", padx=16, pady=(8, 0))
-        for value, name in (
-            ("finder", "英文  ·  大巴 / Finder"),
-            ("siete", "七剑  ·  Seofon / シエテHL"),
-        ):
-            tab = tk.Radiobutton(
-                tabs,
-                text=name,
-                value=value,
-                variable=self.mode,
-                indicatoron=False,
-                command=self.switch_mode,
-                selectcolor="#ffffff",
-                bg="#e0e9f2",
-                activebackground="#f7fafc",
-                fg="#143858",
-                disabledforeground="#63798d",
-                font=("Microsoft YaHei UI", 10, "bold"),
-                bd=0,
-                pady=6,
-                cursor="hand2",
-            )
-            tab.pack(side="left", expand=True, fill="x")
-            self.controls.append(tab)
-
         form = tk.Frame(root, bg="white", padx=16, pady=9)
-        form.pack(fill="x", padx=16, pady=(0, 8))
+        form.pack(fill="x", padx=16, pady=(8, 8))
         form.columnconfigure(0, weight=1)
-        self.en = tk.Frame(form, bg="white")
-        self.jp = tk.Frame(form, bg="white")
-        for panel in (self.en, self.jp):
-            panel.grid(row=0, column=0, sticky="ew")
-            panel.columnconfigure(1, weight=1)
+        self.front = tk.Frame(form, bg="white")
+        self.current = tk.Frame(form, bg="white")
+        for view in (self.front, self.current):
+            view.grid(row=0, column=0, sticky="ew")
+            view.columnconfigure(1, weight=1)
 
         def caption(parent, label, row, col=0, color="#374a61"):
             tk.Label(parent, text=label, bg="white", fg=color, anchor="w").grid(
@@ -271,108 +268,100 @@ class Desk:
                 side="left", padx=8
             )
 
-        caption(self.en, "目标副本", 0)
-        self.combo = ttk.Combobox(
-            self.en,
-            width=34,
-            state="readonly",
-            values=[p["display"] for p in self.profiles.values()],
-        )
-        self.combo.current(0)
-        self.combo.bind("<<ComboboxSelected>>", self.select_profile)
-        self.combo.grid(row=0, column=1, sticky="ew")
-        self.tier_choice = ttk.Checkbutton(
-            self.en,
-            text="按人数跨页搜怪 · 优先 1/30 且 HP ≥ 90%，无合适房间时自动刷新",
-            variable=self.tiered,
-            command=self.sync_cutin,
-        )
-        self.tier_choice.grid(row=1, column=0, columnspan=2, sticky="w", pady=1)
-        self.controls.append(self.tier_choice)
-        self.hp_form = tk.Frame(self.en, bg="white")
-        self.hp_form.grid(row=2, column=0, columnspan=2, sticky="ew")
-        self.rules = tk.Label(
-            self.en,
-            text="1–2 人 ≥ 50%       3–4 人 ≥ 70%       5–29 人 ≥ 90%",
-            bg="white",
-            fg="#08786c",
-        )
-        self.rules.grid(row=2, column=0, columnspan=2, sticky="w", pady=3)
-        line = field(self.hp_form, 0, "最低 HP")
-        spin(line, self.hp, 0, 100)
-        hint(line, "%    优先剩余血量最高的未满员救援")
-        checks = [
-            ("核对火队截图（沿用当前编成，不切队）", self.fire),
-            ("全部满员或低血量时刷新已识别的列表", self.refresh),
-            ("入场后保持等待，手动回到 Finder 时继续选本", self.repeat),
-        ]
-        for i, (label, var) in enumerate(checks):
-            cb = ttk.Checkbutton(self.en, text=label, variable=var)
-            cb.grid(row=3 + i, column=0, columnspan=2, sticky="w", pady=1)
-            self.controls.append(cb)
-            if var is self.refresh:
-                self.refresh_choice = cb
-            if var is self.fire:
-                self.fire_choice = cb
-        self.water_choice = ttk.Checkbutton(
-            self.en,
-            variable=self.water_profile,
-            command=self.sync_cutin,
-            text="水大巴 · 核对 Set A，READY 开 FA，召唤后刷新并复查 FA"
-            if water.FILE.is_file()
-            else "水大巴 · 需先登记水队与 READY 截图",
-        )
-        self.water_choice.grid(row=6, column=0, columnspan=2, sticky="w", pady=1)
-        self.controls.append(self.water_choice)
-
-        self.full_choice = ttk.Checkbutton(
-            self.en,
-            text="大巴入场后开启 FULL，观察至下一回合或结算",
-            variable=self.english_full,
-            command=self.sync_cutin,
-        )
-        self.full_choice.grid(row=7, column=0, columnspan=2, sticky="w", pady=1)
-        self.controls.append(self.full_choice)
-        caption(self.jp, "优先选择", 0)
-        caption(self.jp, "跨页查找   1/6 人  ·  HP ≥ 90%", 0, 1, "#08786c")
-        caption(self.jp, "其他房间", 1)
-        caption(self.jp, "1–2 人 ≥ 50%     3–4 人 ≥ 70%     5 人 ≥ 90%", 1, 1)
-        self.jp_desktop = tk.Frame(self.jp, bg="white")
-        self.jp_desktop.grid(row=2, column=0, columnspan=2, sticky="ew")
-        line = field(self.jp_desktop, 0, "FULL 无进展")
-        spin(line, self.idle, 1, 60)
-        hint(line, "秒后刷新　首次 FULL 前等待 3.5–5 秒")
+        caption(self.current, "选择副本", 0)
         caption(
-            self.jp_desktop, "598 × 1004 像素窗口，显示书签「本」", 1, color="#8b5c20"
-        )
-        self.jp_desktop.grid_slaves(row=1, column=0)[0].grid_configure(columnspan=2)
-        self.jp_cdp = tk.Frame(self.jp, bg="white")
-        self.jp_cdp.grid(row=2, column=0, columnspan=2, sticky="ew")
-        caption(
-            self.jp_cdp,
-            "英文 Seofon (Impossible) 或日文 シエテＨＬ · 当前队伍 FULL",
+            self.current,
+            "游戏内选好 Finder / 救援検索，助手不切换面板",
             0,
-            color="#08786c",
+            1,
+            "#08786c",
         )
-        cleanup = ttk.Checkbutton(
-            self.jp_cdp,
-            text="开始前及每两场检查未确认战斗并打开结算",
-            variable=self.cleanup,
+        method = field(self.current, 1, "选房方式")
+        for label, enabled in (
+            ("按人数和 HP 跨页筛选", True),
+            ("刷新后按顺序选房", False),
+        ):
+            rb = ttk.Radiobutton(
+                method,
+                text=label,
+                variable=self.follow_tiers,
+                value=enabled,
+                command=self.panel_hint,
+            )
+            rb.pack(side="left", padx=(0, 12))
+            self.controls.append(rb)
+        self.panel_rule = tk.StringVar()
+        tk.Label(
+            self.current,
+            textvariable=self.panel_rule,
+            fg="#08786c",
+            bg="white",
+            anchor="w",
+            justify="left",
+            wraplength=540,
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=3)
+        self.panel_hint()
+        caption(self.current, "战斗方式", 3)
+        caption(self.current, "沿用当前队伍，开启 FULL 后返回列表", 3, 1)
+        self.current_water = ttk.Checkbutton(
+            self.current,
+            variable=self.water_profile,
+            text="仅英文大巴使用水队 Set A，确认 READY 和召唤后复查 FA"
+            if water.FILE.is_file()
+            else "未登记水队截图，全部副本沿用当前队伍",
         )
-        cleanup.grid(row=1, column=0, sticky="w", pady=1)
-        self.controls.append(cleanup)
-        line = field(self.jp, 3, "三场上限")
+        self.current_water.grid(row=4, column=0, columnspan=2, sticky="w", pady=2)
+        self.controls.append(self.current_water)
+        line = field(self.current, 5, "三场上限")
         spin(line, self.low, 1, 3600)
         hint(line, "至")
         spin(line, self.high, 1, 3600)
-        hint(line, "秒后返回列表")
+        hint(line, "秒后查 Recent，满 3 场每 30 秒复查")
+        current_cleanup = ttk.Checkbutton(
+            self.current,
+            text="开始前及每两场检查未确认战斗并打开结算",
+            variable=self.cleanup,
+        )
+        current_cleanup.grid(row=6, column=0, columnspan=2, sticky="w", pady=2)
+        self.controls.append(current_cleanup)
+
+        caption(self.front, "识别列表", 0)
+        caption(self.front, "按当前画面识别英文大巴或日文七剑", 0, 1, "#08786c")
+        line = field(self.front, 1, "最低 HP")
+        spin(line, self.hp, 0, 100)
+        hint(line, "%　仅英文列表使用")
+        for i, (label, var) in enumerate(
+            (
+                ("核对火队截图（英文列表，不切队）", self.fire),
+                ("全部满员或低血量时刷新英文列表", self.refresh),
+                ("手动回到 Finder 后继续选房", self.repeat),
+            )
+        ):
+            cb = ttk.Checkbutton(self.front, text=label, variable=var)
+            cb.grid(row=i + 2, column=0, columnspan=2, sticky="w", pady=1)
+            self.controls.append(cb)
+        line = field(self.front, 5, "FULL 等待")
+        spin(line, self.idle, 1, 60)
+        hint(line, "秒　仅日文七剑使用，需設定 4 和书签「本」")
+        line = field(self.front, 6, "三场上限")
+        spin(line, self.low, 1, 3600)
+        hint(line, "至")
+        spin(line, self.high, 1, 3600)
+        hint(line, "秒　前台保留原等待方式")
 
         ttk.Separator(form).grid(row=1, column=0, sticky="ew", pady=(7, 4))
         shared = tk.Frame(form, bg="white")
         shared.grid(row=2, column=0, sticky="ew")
         line = field(shared, 0, "累计运行")
         spin(line, self.minutes, 1, 600)
-        hint(line, "分钟后休息 15–45 分钟，手动恢复")
+        hint(line, "分钟后休息 15–45 分钟")
+        self.resume_box = ttk.Checkbutton(
+            line, variable=self.auto_resume, text="定时休息后自动继续"
+        )
+        self.controls.append(self.resume_box)
+        self.manual_text = tk.Label(
+            line, text="休息后手动继续", fg="#4c6175", bg="white"
+        )
         self.cdp_form = tk.Frame(shared, bg="white")
         self.cdp_form.grid(row=1, column=0, columnspan=2, sticky="ew")
         line = field(self.cdp_form, 0, "场数上限")
@@ -451,7 +440,7 @@ class Desk:
         )
         self.log.pack(fill="both", expand=True, padx=17, pady=(0, 4))
         self.switch_mode()
-        self.append("识别到验证提示会停止并响铃。F8 可随时停止，休息结束请手动继续。")
+        self.append("验证提示会停止并响铃。按 F8 或「现在休息」将取消自动继续。")
         tk.Label(
             root,
             text="外部自动操作可能导致账号受限。计时仅统计本工具，不代表服务器在线时间。",
@@ -462,102 +451,43 @@ class Desk:
         ).pack(pady=(1, 10))
         root.after(100, self.tick)
 
-    def select_profile(self, event):
-        self.hp.set(self.profile()["min_hp"])
-        self.sync_cutin()
-
-    def water_mode(self):
-        return (
-            self.backend.get() == "cdp"
-            and self.mode.get() == "finder"
-            and self.water_profile.get()
-            and self.profile().get("reference") == "pbhl"
+    def panel_hint(self):
+        self.panel_rule.set(
+            "优先 1 人且 HP ≥ 90%  ·  1–2 人 ≥ 50%，3–4 人 ≥ 70%，5 人起 ≥ 90%"
+            if self.follow_tiers.get()
+            else "取刷新后首个可确认的未满房间，不设置 HP 门槛"
         )
-
-    def tiered_mode(self):
-        return (
-            self.backend.get() == "cdp"
-            and self.mode.get() == "finder"
-            and self.profile().get("reference") == "pbhl"
-            and self.tiered.get()
-        )
-
-    def sync_cutin(self):
-        if self.backend.get() == "cdp" and self.profile().get("reference") == "pbhl":
-            self.tier_choice.grid()
-        else:
-            self.tier_choice.grid_remove()
-        if self.tiered_mode():
-            self.rules.grid()
-            self.hp_form.grid_remove()
-            self.refresh_choice.grid_remove()
-        else:
-            self.rules.grid_remove()
-            self.hp_form.grid()
-            self.refresh_choice.grid()
-        active = self.water_mode()
-        if active:
-            self.full_choice.grid_remove()
-            self.fire_choice.grid_remove()
-        else:
-            self.fire_choice.grid()
-            if self.backend.get() == "cdp":
-                self.full_choice.grid()
-        self.water_choice.configure(
-            state="normal"
-            if water.FILE.is_file() and self.profile().get("reference") == "pbhl"
-            else "disabled"
-        )
-        available = self.mode.get() == "siete" or (
-            self.english_full.get() and not active
-        )
-        self.cutin_choice.configure(state="normal" if available else "disabled")
 
     def switch_mode(self):
-        jp = self.mode.get() == "siete"
         cdp = self.backend.get() == "cdp"
-        (self.en if jp else self.jp).grid_remove()
-        (self.jp if jp else self.en).grid()
-        (self.jp_desktop if cdp else self.jp_cdp).grid_remove()
-        (self.jp_cdp if cdp else self.jp_desktop).grid()
-        for widget in (self.water_choice, self.full_choice, self.cdp_form):
-            if cdp:
-                widget.grid()
-            else:
-                widget.grid_remove()
-        self.sync_cutin()
-        self.chrome_btn.configure(state="normal" if cdp else "disabled")
+        if cdp:
+            self.front.grid_remove()
+            self.current.grid()
+            self.cdp_form.grid()
+            self.manual_text.pack_forget()
+            self.resume_box.pack(side="left")
+        else:
+            self.current.grid_remove()
+            self.cdp_form.grid_remove()
+            self.front.grid()
+            self.resume_box.pack_forget()
+            self.manual_text.pack(side="left")
         self.subtitle.set(
-            (
-                ("英日七剑   /   " if cdp else "日文七剑   /   ")
-                if jp
-                else "英文大巴   /   "
-            )
-            + ("后台 CDP" if cdp else "前台窗口")
+            "跟随 Finder 当前面板   /   后台 CDP"
+            if cdp
+            else "自动识别列表   /   前台窗口"
         )
-        self.start_buttons[0].configure(
-            text="检查 TURN 截图" if jp and not cdp else "打开截图检查"
+        self.start_buttons[3].configure(text="开始当前面板" if cdp else "开始参战")
+        self.chrome_btn.configure(state="normal" if cdp else "disabled")
+        self.current_water.configure(
+            state="normal" if water.FILE.is_file() else "disabled"
         )
-        self.start_buttons[3].configure(text="开始七剑循环" if jp else "开始参战")
         if not self.alert:
             self.status.set(
-                "请打开专用 Chrome，手动进入游戏列表，再点「只读检查窗口」"
+                "在游戏内选好副本，先用「只读检查窗口」确认名称"
                 if cdp
-                else "请先只读检查前台 Chrome 窗口"
+                else "前台仅识别英文大巴或日文七剑，切换窗口会停止"
             )
-        self.append(
-            (
-                "七剑 · 选择 Seofon (Impossible) 或 シエテＨＬ。只读检查不翻页。"
-                if cdp
-                else "七剑 · 日文設定4，使用当前编成。只读检查不翻页。"
-            )
-            if jp
-            else (
-                "水大巴 · Set A，自动确认 READY Enabled。EP 由游戏处理。"
-                if self.water_mode()
-                else "大巴 · EP 由游戏处理，默认只参战一次，沿用当前队伍。"
-            )
-        )
 
     def append(self, msg):
         self.log.config(state="normal")
@@ -566,9 +496,6 @@ class Desk:
             self.log.delete("1.0", "10.0")
         self.log.see("end")
         self.log.config(state="disabled")
-
-    def profile(self):
-        return self.profiles[self.keys[self.combo.current()]]
 
     def select_file(self):
         from tkinter import filedialog
@@ -582,70 +509,54 @@ class Desk:
     def confirm(self):
         from tkinter import messagebox
 
-        jp = self.mode.get() == "siete"
-        cdp = self.backend.get() == "cdp"
-        lines = [
-            "即将操作专用 Chrome，切换窗口不会停止。"
-            if cdp
-            else "5 秒后操作前台 Chrome，切换窗口将停止。"
-        ]
-        if jp:
-            lines.append("七剑将使用当前编成，开启 FULL 后返回列表并继续。")
-            if cdp and self.cleanup.get():
+        if self.backend.get() == "cdp":
+            lines = [
+                "将操作专用 Chrome 当前 Finder 面板，不主动换本。",
+                self.panel_rule.get(),
+                "沿用当前队伍并开启 FULL。三场上限后等待并检查 Recent。",
+                "Joined 满 3 场时每 30 秒复查，少于 3 场才回 Finder。",
+            ]
+            if self.water_profile.get():
+                lines.append("仅英文大巴核对水队 Set A，并检查 READY 与召唤。")
+            if self.skip_cutin.get():
+                lines.append("普通 FULL 识别到帕西瓦尔三技动画后刷新一次。")
+            if self.cleanup.get():
                 lines.append("会打开未确认战斗的结算页。")
+            if self.auto_resume.get():
+                lines.append(
+                    "到时在列表休息，结束后自动核对原副本并继续。F8 和手动休息会取消自动继续。"
+                )
+            else:
+                lines.append("定时休息后需手动继续。")
         else:
-            lines.append(
-                "水大巴将核对 Set A 水队，进场确认 READY Enabled。"
-                if self.water_mode()
-                else "大巴将核对本地火队后参战。"
-                if self.fire.get()
-                else "大巴将直接使用当前队伍参战。"
-            )
-            lines.append(
-                "回到 Finder 后会继续参战。" if self.repeat.get() else "只尝试一场。"
-            )
-            if self.water_mode():
-                lines.append(
-                    "左侧紫色召唤图标和灰色 Call 同时出现后，刷新一次并重新确认 READY Enabled。"
-                )
-            elif cdp and self.english_full.get():
-                lines.append("入场后开启游戏 FULL，工具观察至回合变化或结算。")
-        if cdp:
-            if (
-                not self.water_mode()
-                and self.skip_cutin.get()
-                and (jp or self.english_full.get())
-            ):
-                lines.append("识别到帕西瓦尔三技能动画会刷新一次并复查 FULL。")
-            if self.tiered_mode():
-                lines.append(
-                    "将刷新并跨页查找大巴，按人数分档筛选，优先 1/30 且 HP ≥ 90%。"
-                )
-            lines.append(
-                "达到三场上限会等待。按钮失效或超时会尝试刷新一次并返回救援列表。"
-            )
+            lines = [
+                "5 秒后识别前台游戏窗口，切换窗口会停止。",
+                "英文大巴按当前设置参战，日文七剑沿用前台 FULL 循环。",
+            ]
         lines.append("可能消耗 EP 并导致账号受限。F8 停止工具，不会关闭游戏内 FULL。")
         message = "\n".join(lines)
         if messagebox.askokcancel("确认开启自动参战", message, default="cancel"):
             self.begin("join")
 
     def options(self):
-        if self.mode.get() == "siete":
-            idle = (
-                SieteOptions().idle_refresh
-                if self.backend.get() == "cdp"
-                else self.idle.get()
+        bounds = self.low.get(), self.high.get()
+        if self.backend.get() == "cdp":
+            return finder_panel.Current(
+                tiered=self.follow_tiers.get(),
+                water=self.water_profile.get() and water.FILE.is_file(),
+                max3_rest=bounds,
             )
-            return SieteOptions(idle, (self.low.get(), self.high.get()))
-        tiered = self.backend.get() == "cdp" and self.tiered_mode()
-        hp = 0 if tiered else self.hp.get()
+        hp = self.hp.get()
         if not 0 <= hp <= 100:
             raise ValueError("血量请输入 0 至 100")
-        return Options(
-            dict(self.profile(), min_hp=hp, tiered=tiered),
-            self.fire.get() and not self.water_mode(),
-            self.repeat.get(),
-            self.refresh.get(),
+        return Foreground(
+            Options(
+                dict(self.profiles["pbhl"], min_hp=hp),
+                self.fire.get(),
+                self.repeat.get(),
+                self.refresh.get(),
+            ),
+            SieteOptions(self.idle.get(), bounds),
         )
 
     def begin(self, kind, path=None):
@@ -661,9 +572,8 @@ class Desk:
             if self.backend.get() == "cdp" and kind in ("join", "preview", "watch"):
                 opts = cdp_session.Config(
                     opts,
-                    full=self.english_full.get() or self.water_mode(),
-                    water_pbhl=kind != "watch" and self.water_mode(),
-                    tiered_pbhl=kind != "watch" and self.tiered_mode(),
+                    full=kind == "join",
+                    auto_resume=kind == "join" and self.auto_resume.get(),
                     skip_cutin=self.skip_cutin.get(),
                     cleanup=self.cleanup.get(),
                     maximum=self.maximum.get() if kind == "join" else 0,
@@ -676,6 +586,7 @@ class Desk:
             return
         self.alert = False
         self.banner.configure(bg="#f1f4f8", fg="#162f4a")
+        self.auto_run = isinstance(opts, cdp_session.Config) and opts.auto_resume
         self.clock.limit = mins * 60
         self.finished = False
         self.stop.clear()
@@ -693,6 +604,8 @@ class Desk:
                 emit(browser.open_browser(self.stop))
                 return
             if kind == "file":
+                if isinstance(options, Foreground):
+                    options = options.english
                 for line in inspect_file(path, options):
                     emit(line)
                 return
@@ -721,6 +634,8 @@ class Desk:
                     io.frame()
                     io.sleep(3)
                 return
+            if isinstance(options, Foreground):
+                options = options.resolve(io.read(siete=True))
             if isinstance(options, SieteOptions):
                 SieteSession(io, options, emit).start(preview=kind == "preview")
                 return
@@ -754,12 +669,13 @@ class Desk:
     def lock(self, on):
         for c in self.controls + self.start_buttons:
             c.configure(state="disabled" if on else "normal")
-        self.combo.config(state="disabled" if on else "readonly")
         self.chrome_btn.configure(
             state="disabled" if on or self.backend.get() != "cdp" else "normal"
         )
         if not on:
-            self.sync_cutin()
+            self.current_water.configure(
+                state="normal" if water.FILE.is_file() else "disabled"
+            )
         self.rest_btn.config(
             state="disabled"
             if self.clock.until is not None and self.clock.left() > 0
@@ -777,16 +693,23 @@ class Desk:
             msg = self.bus.get_nowait()
             if msg is None:
                 self.thread = None
+                self.auto_run = False
                 self.lock(self.clock.left() > 0)
                 if self.stop.is_set() and not self.alert:
                     self.status.set("已停止")
                 continue
             if isinstance(msg, VerificationRequired):
+                self.stop.set()
+                if self.alert:
+                    continue
                 self.alert = True
                 self.banner.configure(bg="#941e35", fg="white")
                 self.status.set(str(msg))
                 self.append(str(msg))
                 self.root.bell()
+                alert_async()
+                continue
+            if self.alert:
                 continue
             self.status.set(msg if len(msg) <= 70 else "正在分析救援列表")
             if "秒后检查" not in msg:
@@ -795,17 +718,25 @@ class Desk:
             self.label.set("剩余休息时间")
             self.timing.set(mmss(math.ceil(self.clock.left())))
             if self.clock.left() > 0:
-                self.status.set(
-                    f"休息中 · 本次 {self.clock.last_minutes} 分钟 · 停止所有输入"
-                )
+                if not self.alert:
+                    resume = self.auto_run and not self.stop.is_set()
+                    how = (
+                        "结束后复查原面板并继续 · F8 取消"
+                        if resume
+                        else "结束后手动继续"
+                    )
+                    self.status.set(
+                        f"休息中 · 本次 {self.clock.last_minutes} 分钟 · {how}"
+                    )
                 self.rest_btn.config(state="disabled")
             elif not self.finished and not self.thread:
                 self.finished = True
                 self.clock.until = None
                 self.clock.accumulated = 0
                 self.lock(False)
-                self.status.set("休息结束 · 请手动选择是否继续")
-                self.root.bell()
+                if not self.alert:
+                    self.status.set("休息结束 · 请手动选择是否继续")
+                    self.root.bell()
         else:
             self.label.set("累计运行时长")
             self.timing.set(mmss(self.clock.elapsed()))
