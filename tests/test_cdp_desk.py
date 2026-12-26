@@ -3,6 +3,8 @@
 import os
 import threading
 import unittest
+from refresh_fixture import disabled_refresh
+from unittest.mock import patch as refresh_patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, call, patch
@@ -77,6 +79,7 @@ def stub_page(**kw):
     return page
 
 
+@refresh_patch("cdp_engine.battle.BattleRefresh", new=disabled_refresh)
 class BattleTests(unittest.TestCase):
     def test_skill_labels(self):
         for label in [SKILL, "Koenig Dekret", "KÖNIG  Dekret", "KOENIG\nDEKRET"]:
@@ -478,6 +481,7 @@ class PageTests(unittest.TestCase):
         )
 
 
+@refresh_patch("cdp_engine.battle.BattleRefresh", new=disabled_refresh)
 class RaidFlowTests(unittest.TestCase):
     def test_one_jp_battle_presses_party_once_and_uses_full(self):
         page = Mock(pending_entry=False)

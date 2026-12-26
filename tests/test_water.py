@@ -2,6 +2,8 @@
 
 import os
 import unittest
+from refresh_fixture import disabled_refresh
+from unittest.mock import patch as refresh_patch
 from unittest.mock import Mock, call, patch
 
 from PIL import Image
@@ -19,6 +21,7 @@ EMPTY = water.Summon(False, False)
 SAMPLES = all(os.environ.get(k + "_IMAGE") for k in ("WATER", "READY", "OFF", "SUMMON"))
 
 
+@refresh_patch("cdp_engine.battle.BattleRefresh", new=disabled_refresh)
 class WaterFlow(unittest.TestCase):
     def setUp(self):
         self.page = Mock()

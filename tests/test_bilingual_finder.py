@@ -2,6 +2,8 @@
 
 import os
 import unittest
+from refresh_fixture import disabled_refresh
+from unittest.mock import patch as refresh_patch
 from unittest.mock import Mock, call, patch
 
 from PIL import Image
@@ -30,6 +32,7 @@ def rooms(*cards, more=False):
     )
 
 
+@refresh_patch("cdp_engine.battle.BattleRefresh", new=disabled_refresh)
 class FinderTests(unittest.TestCase):
     def test_exact_thresholds(self):
         for n in range(1, 30):
@@ -251,6 +254,7 @@ class ThreeRaidTests(unittest.TestCase):
             self.assertEqual(page.tab.send.call_count, 2)
 
 
+@refresh_patch("cdp_engine.battle.BattleRefresh", new=disabled_refresh)
 class StaleButtonTests(unittest.TestCase):
     def test_full_turn_changes_during_click_check(self):
         page = stub_page()

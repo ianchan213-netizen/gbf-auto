@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from raid_session import Stalled
 from raid_vision import Unsafe
+from battle_refresh import BattleRefresh
 
 from . import policy
 from .page import TargetChanged
@@ -30,6 +31,8 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
     changed = 0
     state = initial
     attack_seen = 0
+    refresh_rule = BattleRefresh()
+    entry_checked = False
     for poll in range(1, 301):
         if page.runtime:
             page.runtime.stats(polls_last=poll, text_reads_last=poll,
@@ -56,11 +59,35 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
         if turn and first is not None and turn != first:
             if turn < first:
                 raise Unsafe("无法确认回合变化")
-            emit(f"回合 {first} → {turn} · 已完成")
-            return
+            if not refresh_rule.pending:
+                emit(f"回合 {first} → {turn} · 已完成")
+                return
         if turn and first is None:
             first = turn
             battle_url = state["url"]
+        if state.get("active"):
+            delay = refresh_rule.full_started(turn)
+            if delay is not None:
+                emit(f"全局规则 · FULL 后 {delay:.1f} 秒刷新一次")
+        if turn and not entry_checked:
+            entry_checked = True
+            if refresh_rule.entered():
+                old_document = state["epoch"]
+                page.reload(state)
+                emit("全局规则 · 入场 30% 概率刷新一次")
+                state = None
+                continue
+        if turn and not state.get("dialog") and refresh_rule.due():
+            old_document = state["epoch"]
+            page.reload(state)
+            sent = False
+            emit("全局规则 · TURN 1 FULL 后 10–15 秒刷新一次")
+            state = None
+            continue
+        if turn and first is not None and turn != first:
+            # Keep observing the timer without starting an extra turn.
+            state = None
+            continue
         # The desktop option explicitly covers only one visible Percival animation.
         reason = (
             skip_cutin
@@ -131,6 +158,9 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
             else:
                 emit("FULL 已开启，保持当前状态")
             sent = True
+            delay = refresh_rule.full_started(turn)
+            if delay is not None:
+                emit(f"全局规则 · FULL 后 {delay:.1f} 秒刷新一次")
         if not state.get("attack") or state.get("full") or state.get("cutin"):
             attack_seen = 0
         state = None
@@ -151,6 +181,9 @@ def water_turn(page, emit):
     enabled = False
     hud_frames = 0
     first_turn = None
+    refresh_rule = BattleRefresh()
+    entry_checked = False
+    summon_refreshed = False
     for _ in range(360):
         page.sleep(0.13)
         state = page.state()
@@ -177,6 +210,16 @@ def water_turn(page, emit):
         if epoch is None:
             epoch = state["epoch"]
             battle_url = state["url"]
+        if state.get("turn") and not entry_checked:
+            entry_checked = True
+            if refresh_rule.entered():
+                page.reload(state)
+                previous_epoch = state["epoch"]
+                epoch = None
+                enabled = tapped = False
+                hud_frames = 0
+                emit("全局规则 · 入场 30% 概率刷新一次")
+                continue
         if epoch != state["epoch"]:
             raise Unsafe("战斗页被另外刷新，已停止")
         image = page.frame()
@@ -192,7 +235,10 @@ def water_turn(page, emit):
                         continue
                     # A late Enabled banner appeared on the second read.
                 enabled = True
-                if previous_epoch is not None:
+                delay = refresh_rule.full_started(state.get("turn"))
+                if delay is not None:
+                    emit(f"全局规则 · READY Enabled 后 {delay:.1f} 秒刷新一次")
+                if previous_epoch is not None and not refresh_rule.pending:
                     emit("水大巴 · 刷新后已确认 READY Enabled")
                     return
                 emit("水大巴 · 入场已确认 READY Enabled")
@@ -204,18 +250,31 @@ def water_turn(page, emit):
             continue
         if state.get("turn") and first_turn is None:
             first_turn = state["turn"]
-        if water.summon(image).matched:
+        delay = refresh_rule.full_started(state.get("turn"))
+        if delay is not None:
+            emit(f"全局规则 · READY Enabled 后 {delay:.1f} 秒刷新一次")
+        if not state.get("dialog") and refresh_rule.due():
+            page.reload(state)
+            emit("全局规则 · TURN 1 FULL 后 10–15 秒刷新一次")
+            previous_epoch = epoch
+            epoch = None
+            enabled = tapped = False
+            hud_frames = 0
+            continue
+        if not summon_refreshed and water.summon(image).matched:
             # The marker and greyed Call must still coexist on a fresh frame.
             if not water.summon(page.frame()).matched:
                 continue
             page.reload(state)
+            summon_refreshed = True
             emit("水大巴 · 紫色召唤图标与灰色 Quick Summon 已确认，刷新一次")
             previous_epoch = epoch
             epoch = None
             enabled = tapped = False
             hud_frames = 0
             continue
-        if first_turn and state.get("turn") and state["turn"] > first_turn:
+        if (first_turn and state.get("turn") and state["turn"] > first_turn
+                and not refresh_rule.pending):
             emit("水大巴 · 回合已推进，未同时看到两个召唤信号，未刷新")
             return
     if enabled:
