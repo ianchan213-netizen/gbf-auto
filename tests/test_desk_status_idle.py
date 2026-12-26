@@ -34,7 +34,7 @@ class DeskStatusTests(unittest.TestCase):
         values = status_values({"now": 100, "session": {"running": True, "phase_since": 90, "started_at": 80},
             "options": {"assist_preset": 3}, "stats": {"battles_done": 2, "max_battles": 5,
             "candidate": {"i": 2, "hp": 70}, "rest_until": 110}})
-        self.assertEqual(len(values), 14)
+        self.assertEqual(len(values), 16)
         self.assertEqual(values[3], "2 / 5")
         self.assertIn("70%", values[5])
         self.assertIn("10", values[9])

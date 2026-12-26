@@ -2996,6 +2996,7 @@ def run_session(opts=None, *, initialized=False):
         # Raid Desk owns the session and may already have requested a stop.
         display = RT.snapshot()["options"]
         RT.set_options({**o, "rules": display.get("rules", []),
+                        "record_history": display.get("record_history", True),
                         "protections": display.get("protections", [])})
     else:
         RT.clear_stop()

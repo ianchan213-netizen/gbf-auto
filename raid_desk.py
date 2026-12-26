@@ -233,7 +233,8 @@ class Desk(ConsoleViews):
             font=(FONT_FAMILY, 10, "bold"),
         )
         self.phase_badge.grid(row=0, column=1, padx=12)
-        tk.Label(header, textvariable=self.metric, bg=C.HEADER, fg=C.HEADER_TEXT).grid(
+        tk.Label(header, textvariable=self.metric, bg=C.HEADER, fg=C.HEADER_TEXT,
+                 wraplength=260, justify="right").grid(
             row=1, column=1, padx=12
         )
         tk.Label(
@@ -738,10 +739,11 @@ class Desk(ConsoleViews):
         rt = self.runtime
         limit = rt.stats_get("max_battles", 0)
         self.metric.set(
-            "已核实 "
+            "本次 "
             + str(rt.stats_get("battles_done", 0))
             + (f" / {limit}" if limit else "")
             + " 场"
+            + f" · 累計 {rt.stats_get('total_battles', 0)} 場"
         )
         waiting = rt.stats_get("wait_until")
         if self.alert:
@@ -882,6 +884,7 @@ class Desk(ConsoleViews):
         protections = protection_rules(kind, opts, minutes=mins, backend=self.backend.get(),
                                        preset=opts if kind == "preset" else None)
         self.runtime.session_start({
+            "record_history": kind in ("join", "preset"),
             "max_battles": opts.get("_maximum", 0) if kind == "preset" else (opts.maximum if isinstance(opts, cdp_session.Config) else 0),
             "assist_preset": opts.get("preset") if kind == "preset" else None,
             "rules": rules,
@@ -978,7 +981,10 @@ class Desk(ConsoleViews):
                 for line in inspect_image(io.frame(), options, text):
                     emit(line)
                 return
-            run_session(io, options, emit)
+            def completed():
+                self.runtime.battle_completed()
+                return False
+            run_session(io, options, emit, after_join=completed)
         except InputBusy as e:
             emit(str(e))
         except VerificationRequired:

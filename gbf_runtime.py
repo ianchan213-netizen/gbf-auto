@@ -20,8 +20,11 @@ import math
 import os
 import threading
 import time
+import sqlite3
+import uuid
 from contextlib import contextmanager
 from collections import deque
+from run_history import RunHistory
 
 # ===================== 常數 =====================
 
@@ -75,7 +78,7 @@ def _infer_level(text):
 class Runtime(object):
     """單一實例（模組底的 RT）。所有公開方法都自行上鎖。"""
 
-    def __init__(self):
+    def __init__(self, *, history=None, now=None):
         self._lock = threading.RLock()
         self._file_lock = threading.Lock()
         self._stop_now_event = threading.Event()
@@ -101,6 +104,22 @@ class Runtime(object):
         self.reason = None
         self.options = {}
         self._stats = self._default_stats()
+        self._history = history
+        self._now = now or time.monotonic
+        self._history_id = None
+        self._history_last = self._now()
+        self._history_saved = self._history_last
+        self._history_battles = 0
+        self._history_seconds = 0.0
+        self._history_stop = threading.Event()
+        self._history_thread = None
+        self._history_pending = {}
+        if history is not None:
+            try:
+                total, seconds = history.totals()
+                self._stats.update(total_battles=total, total_run_seconds=seconds)
+            except (OSError, sqlite3.Error):
+                self._stats['history_error'] = '累計記錄讀取失敗，請檢查本機記錄檔'
         self.stop_record = None
         self.chrome = {'port': None, 'profile': None, 'connected': False,
                        'url': '', 'title': ''}
@@ -117,6 +136,9 @@ class Runtime(object):
     def _default_stats():
         return {
             'battles_done': 0,
+            'total_battles': 0,
+            'total_run_seconds': 0.0,
+            'history_error': None,
             'max_battles': 0,
             'turn': None,
             'candidate': None,
@@ -311,6 +333,7 @@ class Runtime(object):
 
     def set_running(self, value, reason=None):
         with self._lock:
+            self._checkpoint_history(force=True)
             self.running = bool(value)
             if self.running:
                 self.finished_at = None
@@ -322,6 +345,9 @@ class Runtime(object):
 
     def session_start(self, options):
         with self._lock:
+            self._checkpoint_history(force=True)
+            totals = {k: self._stats[k] for k in
+                      ('total_battles', 'total_run_seconds', 'history_error')}
             self.started_at = time.time()
             self.finished_at = None
             self.reason = None
@@ -330,13 +356,22 @@ class Runtime(object):
             self.paused = False
             self.options = dict(options or {})
             self._stats = self._default_stats()
+            self._stats.update(totals)
+            self._history_id = uuid.uuid4().hex
+            self._history_battles = 0
+            self._history_seconds = 0.0
+            self._history_last = self._now()
             self._stats['max_battles'] = int((options or {}).get('max_battles') or 0)
             self.running = True
             self.stop_record = None
             self.set_phase('starting')
+            if self._history is not None and self._history_thread is None:
+                self._history_thread = threading.Thread(target=self._history_loop, daemon=True)
+                self._history_thread.start()
 
     def session_finish(self, reason=None, phase='stopped'):
         with self._lock:
+            self._checkpoint_history(force=True)
             self.running = False
             self.finished_at = time.time()
             self.reason = reason
@@ -373,6 +408,7 @@ class Runtime(object):
 
     def set_paused(self, value):
         with self._lock:
+            self._checkpoint_history(force=True)
             self.paused = bool(value)
             if self.paused and self.running and self.phase not in ('stopping', 'stopped'):
                 self.phase = 'paused'
@@ -381,12 +417,65 @@ class Runtime(object):
 
     def set_options(self, options):
         with self._lock:
+            self._checkpoint_history(force=True)
             self.options = dict(options or {})
 
     def stats(self, **kw):
         with self._lock:
+            count = kw.get('battles_done')
+            increased = False
+            if (self.running and self._records_history()
+                    and type(count) is int and count > self._history_battles):
+                self._stats['total_battles'] += count - self._history_battles
+                self._history_battles = count
+                increased = True
             for key, value in kw.items():
                 self._stats[key] = value
+            self._checkpoint_history(force=increased)
+
+    def battle_completed(self):
+        """Foreground runners report one confirmed encounter at their boundary."""
+        with self._lock:
+            self.stats(battles_done=self._stats['battles_done'] + 1)
+
+    def _records_history(self):
+        return self.options.get('record_history', True) and not self.options.get('dry')
+
+    def _checkpoint_history(self, *, force=False):
+        now = self._now()
+        elapsed = max(0.0, now - self._history_last)
+        self._history_last = now
+        if (self.running and self._records_history() and not self.paused
+                and self._stats.get('rest_remaining') is None):
+            self._history_seconds += elapsed
+            self._stats['total_run_seconds'] += elapsed
+        if self._history is None:
+            return
+        if self._history_id is not None and self._records_history():
+            self._history_pending[self._history_id] = (
+                self._history_battles, self._history_seconds)
+        if (not self._history_pending
+                or (not force and now - self._history_saved < 10)):
+            return
+        try:
+            for run_id, (battles, elapsed) in list(self._history_pending.items()):
+                total, seconds = self._history.checkpoint(run_id, battles, elapsed)
+                del self._history_pending[run_id]
+            self._stats.update(total_battles=total, total_run_seconds=seconds, history_error=None)
+            self._history_saved = now
+        except (OSError, sqlite3.Error):
+            self._stats['history_error'] = '累計記錄尚未保存，請檢查磁碟或記錄檔權限'
+
+    def _history_loop(self):
+        while not self._history_stop.wait(10):
+            with self._lock:
+                if self.running:
+                    self._checkpoint_history(force=True)
+
+    def close_history(self):
+        self._history_stop.set()
+        with self._lock:
+            self._checkpoint_history(force=True)
 
     def stats_get(self, key, default=None):
         with self._lock:
@@ -435,6 +524,7 @@ class Runtime(object):
 
     def begin_rest(self, total, until=None):
         with self._lock:
+            self._checkpoint_history(force=True)
             self._stats['rest_total'] = float(total)
             self._stats['rest_until'] = until if until is not None else time.time() + float(total)
             self._stats['rest_remaining'] = float(total)
@@ -445,6 +535,7 @@ class Runtime(object):
 
     def end_rest(self):
         with self._lock:
+            self._checkpoint_history(force=True)
             for key in ('rest_remaining', 'rest_total', 'rest_until'):
                 self._stats[key] = None
 
@@ -517,6 +608,7 @@ class Runtime(object):
     def snapshot(self):
         now = time.time()
         with self._lock:
+            self._checkpoint_history()
             phase = self.phase
             if self.paused and self.running and phase not in ('stopping', 'stopped'):
                 phase = 'paused'
@@ -568,8 +660,9 @@ class Runtime(object):
         return snapshot
 
 
-RT = Runtime()
+RT = Runtime(history=RunHistory())
 atexit.register(RT.close_log_file)
+atexit.register(RT.close_history)
 
 
 # ===================== 給 gbf_cdp.py 用的模組層函式 =====================

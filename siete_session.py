@@ -184,6 +184,10 @@ class SieteSession:
         elif not str(args[0]).startswith(("window", "view", "cycle", "hesitate")):
             self.emit("七剑 · " + " ".join(map(str, args)))
 
+    def battle_completed(self):
+        if self.io.runtime is not None:
+            self.io.runtime.battle_completed()
+
     def start(self, preview=False):
         hwnd = self.io.hwnd
         text = self.read(hwnd)
