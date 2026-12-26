@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="480" viewBox="0 0 840 480" role="img" aria-label="Raid Desk 運行規則分頁示意">
+  <rect width="840" height="480" rx="16" fill="#151b26"/>
+  <g font-family="Segoe UI, Microsoft JhengHei, Noto Sans CJK TC, sans-serif">
+    <rect x="16" y="16" width="808" height="52" rx="8" fill="#243247"/>
+    <text x="32" y="49" fill="#edf4ff" font-size="21" font-weight="bold">GBF / 救援助手</text>
+    <text x="610" y="48" fill="#9ed5c0" font-size="15">執行中（示意）</text>
+    <g font-size="15" fill="#c5d2e4">
+      <text x="32" y="103">控制</text><text x="92" y="103">日誌</text>
+      <text x="152" y="103">設定</text><text x="212" y="103">說明</text>
+      <text x="272" y="103">狀態</text>
+      <rect x="326" y="77" width="95" height="36" rx="6" fill="#325b87"/>
+      <text x="341" y="102" fill="#ffffff">運行規則</text>
+      <text x="438" y="103">救援設定</text>
+    </g>
+    <rect x="20" y="123" width="800" height="288" rx="10" fill="#202a39" stroke="#40536a"/>
+    <text x="40" y="152" fill="#a6c8f0" font-size="16">目前階段 · 救援依頼一覧</text>
+    <g fill="#e7edf6" font-size="16">
+      <text x="40" y="190" font-weight="bold">已確認目標</text>
+      <text x="40" y="213" fill="#b9c9de">目前面板 · 副本名稱與人數上限</text>
+      <text x="40" y="248" font-weight="bold">選房規則</text>
+      <text x="40" y="271" fill="#b9c9de">依人數分檔檢查 HP</text>
+      <text x="40" y="306" font-weight="bold">驗證提示</text>
+      <text x="40" y="329" fill="#b9c9de">偵測後停止，需手動處理並重新啟動</text>
+      <text x="40" y="369" fill="#b9c9de">其他項目包含休息、場數上限及結算選項</text>
+    </g>
+    <rect x="20" y="421" width="188" height="36" rx="6" fill="#325b87"/>
+    <text x="32" y="445" fill="#ffffff" font-size="16">模擬驗證碼並停止</text>
+    <text x="224" y="445" fill="#b9c9de" font-size="14">僅觸發本機停止與提醒</text>
+  </g>
+</svg>
