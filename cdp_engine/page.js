@@ -36,6 +36,15 @@
     return {point: pts.length === 1 ? pts[0] : null, blocked: matches.length > 0 && pts.length !== 1};
   };
   const ok = control('.btn-usual-ok', 'OK');
+  const popupSelector = '.pop-show,.prt-popup,.pop-usual,[role="dialog"]';
+  // A supporter page can have an entry OK behind a second, unrelated OK.
+  // Only expose the topmost hit's own single-action dialog for dismissal.
+  const popup = ok.point && document.elementFromPoint(...ok.point)?.closest(popupSelector);
+  const singleOK = popup && visible(popup) &&
+    !all('.btn-usual-cancel,button,a,[role="button"],[class*="btn-"]',popup).some(el => {
+      const p = center(el);
+      return p && (Math.abs(p[0]-ok.point[0])>1 || Math.abs(p[1]-ok.point[1])>1);
+    });
   const digits = all('#js-turn-num-count > div').map(e => /num-info(\d)/.exec(e.className)?.[1] || '').join('');
   const full = all('.btn-auto').find(visible);
   const result = {
@@ -47,7 +56,8 @@
       visible(e) && !one('.txt-cutin-party',e)
     ).map(e => e.innerText.trim()).join(' ').slice(0,300),
     ok: ok.point,
-    dialog: all('.pop-show,.prt-popup,.pop-usual,[role="dialog"]').some(visible),
+    dialog: all(popupSelector).some(visible),
+    okDialog: singleOK ? (popup.innerText || '').trim() : null,
     refresh: uniquePoint('.btn-search-refresh'),
   };
   if (/^#quest\/supporter(?:_raid)?\//.test(location.hash)) {

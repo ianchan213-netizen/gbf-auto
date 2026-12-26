@@ -12,8 +12,15 @@ from siete_session import SieteOptions
 from . import browser, finder, panel, siete, water
 from .battle import full_turn, water_turn
 from .entry import confirm_entry, dimensions, inspect_entry
-from .limits import BackupLimit, handle_limit, has_limit
-from .page import ASSIST, Page, loading, supporter
+from .limits import (
+    BackupLimit,
+    RoomFull,
+    handle_full,
+    handle_limit,
+    has_limit,
+    return_to_assist,
+)
+from .page import ASSIST, Page, SupporterProblem, loading, supporter
 
 
 @dataclass(frozen=True)
@@ -173,12 +180,20 @@ class Controller:
                         **english,
                     )
                     return
+            except RoomFull as exc:
+                try:
+                    handle_full(self.page, exc.state, self.emit)
+                except BackupLimit:
+                    bounds = cfg.game.max3_rest if script is not None else (175, 200)
+                    handle_limit(self.page, bounds, self.emit)
+                continue
             except BackupLimit:
                 bounds = cfg.game.max3_rest if script is not None else (175, 200)
                 handle_limit(self.page, bounds, self.emit)
                 continue
             except (Stalled, TimeoutError) as exc:
-                if dynamic and script.target is None:
+                refused = isinstance(exc, SupporterProblem)
+                if dynamic and script.target is None and not refused:
                     raise Unsafe(
                         "还未确认 Finder 面板，请等待列表加载后重新开始"
                     ) from exc
@@ -187,10 +202,21 @@ class Controller:
                 self.recovered = True
                 self.emit(str(exc) if isinstance(exc, Stalled) else "页面响应超时")
                 try:
-                    if dynamic:
+                    if refused:
+                        self.emit("选人页 · F5 刷新一次，不确认资源操作")
+                        self.page.reload(exc.state, recovery=True)
+                        return_to_assist(self.page, exc.state, refreshed=True)
+                        if dynamic:
+                            if script.target is None:
+                                raise Unsafe("已刷新，请先确认 Finder 面板再启动")
+                            script.wait_list()
+                    elif dynamic:
                         redetect(self.page, cfg, self.emit, target=script.target)
                     else:
                         redetect(self.page, cfg, self.emit)
+                except RoomFull as full:
+                    handle_full(self.page, full.state, self.emit)
+                    continue
                 except BackupLimit:
                     handle_limit(
                         self.page,

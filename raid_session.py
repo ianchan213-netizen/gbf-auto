@@ -67,6 +67,13 @@ class Stalled(Unsafe):
     """A transient failure. Only the CDP controller may try one recovery."""
 
 
+class RaidProblem(Unsafe):
+    """A refusal or resource warning. Keep other safety stops distinct."""
+
+    def __init__(self):
+        super().__init__("满员、已结束、资源不足或异常提示，已停止")
+
+
 def safe_text(text, *, siete=False, allow_transient=False):
     text = unicodedata.normalize("NFKC", text or "").replace("\ufffc", " ")
     if not text.strip():
@@ -80,7 +87,7 @@ def safe_text(text, *, siete=False, allow_transient=False):
         or EP_MANUAL.search(text)
         or (not siete and SIETE_DIALOG.search(text))
     ):
-        raise Unsafe("满员、已结束、资源不足或异常提示，已停止")
+        raise RaidProblem()
     if not allow_transient and TRANSIENT.search(text):
         raise Stalled("游戏连接异常")
     return text

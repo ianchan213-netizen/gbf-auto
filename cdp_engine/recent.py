@@ -4,6 +4,7 @@ import numpy as np
 from PIL import Image
 
 from raid_vision import Unsafe
+
 from .page import ASSIST, loading
 
 POLL = 30
@@ -39,6 +40,21 @@ _COST = np.array(
         (123, 88, 33),
     ]
 )
+_DARK_COST = np.array(
+    [
+        (75, 75, 78),
+        (72, 72, 71),
+        (71, 69, 67),
+        (123, 110, 107),
+        (122, 97, 94),
+        (125, 91, 86),
+        (98, 69, 63),
+        (81, 68, 63),
+        (69, 62, 61),
+        (35, 30, 28),
+        (39, 20, 18),
+    ]
+)
 
 
 def badge(im, rect, viewport, dimensions):
@@ -48,8 +64,9 @@ def badge(im, rect, viewport, dimensions):
         return None
     sx, sy = im.width / dimensions[0], im.height / dimensions[1]
     left, right = x + 0.74 * w, x + 0.85 * w
-    top, bottom = y + 0.18 * h, y + 0.66 * h
-    if left < 0 or right > dimensions[0] or top < viewport[0] or bottom > viewport[1]:
+    top = max(y + 0.18 * h, viewport[0], 0)
+    bottom = min(y + 0.66 * h, viewport[1], dimensions[1])
+    if left < 0 or right > dimensions[0]:
         return None
     rect = tuple(map(round, (left * sx, top * sy, right * sx, bottom * sy)))
     height = round((bottom - top) * 440 / w)
@@ -68,11 +85,22 @@ def badge(im, rect, viewport, dimensions):
         return True
     if cost < 19 and cost + 6 < joined:
         return False
-    # Non-discounted EP/BP may have a very dark background with red pips.
-    data = np.asarray(stripe.convert("RGB"), dtype=float)
-    red = (data[:, :, 0] > 175) & (data[:, :, 1] < 93) & (data[:, :, 2] < 93)
-    if red.sum() >= 5 and data[:, :, 2].max() < 190 and joined > 38:
-        return False
+    # A dark EP badge has a grey bar, white lettering and small red pips.
+    # Check those pips in the original pixels of the matching band. Averaging
+    # the whole stripe down to 12 pixels can erase them or include chat.
+    if joined > 38:
+        errors = np.abs(bands - _DARK_COST).mean(axis=(1, 2))
+        i = int(errors.argmin())
+        if errors[i] < 17:
+            band_top = rect[1] + round((i + 4) * (rect[3] - rect[1]) / height)
+            band_bottom = rect[1] + round((i + 17) * (rect[3] - rect[1]) / height)
+            end = min(im.width, round((x + 0.93 * w) * sx))
+            band = im.crop((rect[0], band_top, end, band_bottom)).convert("RGB")
+            r, g, b = np.asarray(band).transpose(2, 0, 1)
+            red = (r > 165) & (g < 105) & (b < 105)
+            white = (r > 175) & (g > 175) & (b > 175)
+            if red.sum() >= 3 and white.sum() >= 3:
+                return False
     return None
 
 
@@ -147,11 +175,11 @@ def count(page, state):
     checked = set(found)
     for _ in range(32):
         if len(found) >= 3:
-            return len(found), state
+            return len(found), state, ()
         rows = state["recentRows"]
         remaining = [r for r in rows if r["key"] not in checked]
         if not remaining:
-            return len(found), state
+            return len(found), state, ()
         image = page.frame()
         check = page.state("recent")
         if check.get("ok") or check.get("dialog") or not _same(state, check):
@@ -165,14 +193,19 @@ def count(page, state):
                 if value:
                     found.add(row["key"])
         if len(found) >= 3 or all(r["key"] in checked for r in rows):
-            return len(found), state
+            return len(found), state, ()
         if not state["more"]:
             break
         after = _scroll(page, state, "recentMore")
         if after["scroll"] <= state["scroll"]:
             break
         state = after
-    raise Unsafe("Recent 部分房间未能核对 Joined，未当作空位")
+    # Each unresolved ID could account for at most one more joined raid.
+    unknown = {}
+    for i, row in enumerate(state["recentRows"], 1):
+        if row["key"] not in checked:
+            unknown.setdefault(row["key"], i)
+    return len(found), state, tuple(unknown.values())
 
 
 def wait_for_space(page, emit):
@@ -184,15 +217,28 @@ def wait_for_space(page, emit):
             page.switch_assist(state, "recent")
             page.sleep(0.6)
             state = _stable(page, "recent")
-        joined, state = count(page, state)
-        if joined < 3:
+        joined, state, unknown = count(page, state)
+        maximum = joined + len(unknown)
+        if unknown:
+            numbers = "、".join(map(str, unknown))
+            summary = (
+                f"已确认 Joined {joined} 场，第 {numbers} 行未读清，最多 {maximum} 场"
+            )
+        else:
+            summary = f"Joined {joined}/3"
+        # Require positive evidence that the badge scan worked, or the
+        # explicit empty-list signal checked by _stable. Never assume zero.
+        any_read = len(unknown) < len({r["key"] for r in state["recentRows"]})
+        if maximum < 3 and (not unknown or any_read):
             if state["scroll"] > 0:
                 state = _scroll(page, state, "recentTop")
-            emit(f"Recent · Joined {joined}/3，返回 Finder")
+            if state["scroll"] > 0:
+                raise Unsafe("Recent 未能回到顶部，未切换 Finder")
+            emit(f"Recent · {summary}，返回 Finder")
             page.switch_assist(state, "finder")
             _stable(page, "finder")
             return
-        emit(f"Recent · Joined {joined} 场，{POLL} 秒后重新检查")
+        emit(f"Recent · {summary}，{POLL} 秒后重新检查")
         page.sleep(POLL)
         page.scheduled_break()
         current = _stable(page, "recent")

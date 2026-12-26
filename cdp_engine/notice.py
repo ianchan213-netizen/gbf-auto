@@ -1,12 +1,13 @@
-"""Optional private image references for the three-raid notice, never a full screenshot."""
+"""Recognition of specific raid refusals. Never infer an action from OK alone."""
 
 import json
+import re
 from functools import lru_cache
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
-from raid_vision import ROOT, distance, encode, runs
+from raid_vision import ROOT, Unsafe, distance, encode, runs
 
 from .water import region
 
@@ -16,6 +17,45 @@ BOXES = {
     "jp": ((-85, -148, 85, -111), (-184, -78, 184, -42)),
 }
 BUTTON = (-86, -16, 86, 16)
+FULL = re.compile(
+    r"This\s+raid\s+battle\s+is\s+full\.\s*You\s+can['’]t\s+participate\.",
+    re.IGNORECASE,
+)
+FULL_DIALOG = re.compile(
+    r"(?:Battle\s*)?" + FULL.pattern + r"(?:\s*OK)?", re.IGNORECASE
+)
+
+
+def full_image(image, point):
+    """Require both lines above a hit-tested modal OK for sprite-only notices."""
+    import tesserocr
+
+    for x, y, k in anchors(image):
+        if abs(x - point[0]) > 12 * k or abs(y - point[1]) > 10 * k:
+            continue
+        title = region(image, (x, y, k), (-58, -145, 58, -114))
+        line = region(image, (x, y, k), (-182, -75, 182, -44))
+        if not title or not line:
+            continue
+        try:
+            with tesserocr.PyTessBaseAPI(
+                path=str(ROOT / "tessdata"), lang="eng", psm=7
+            ) as api:
+
+                def read(part):
+                    band = ImageOps.autocontrast(part.convert("L"))
+                    api.SetImage(
+                        band.resize((round(band.width * 82 / band.height), 82))
+                    )
+                    return api.GetUTF8Text().strip()
+
+                if read(title).casefold() == "battle" and FULL.fullmatch(
+                    read(ImageOps.invert(line.convert("L")))
+                ):
+                    return True
+        except (RuntimeError, OSError) as exc:
+            raise Unsafe("无法读取满员弹窗，未点击") from exc
+    return False
 
 
 @lru_cache(maxsize=1)

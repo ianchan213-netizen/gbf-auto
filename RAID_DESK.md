@@ -44,7 +44,9 @@
 
 ### 三場上限及 Recent
 
-後台辨識到英文或日文三場上限提示，只確認一次。等待設定的時間（預設 175–200 秒），再切換到 Recent（新着マルチ）。同名不同房間分別計算，用網頁標記及房間右側的 Joined 圖示辨識。已滿員不代表已加入。至少三場時等待 30 秒，重新載入 Recent 並再查一次。即使重新載入回到 Finder，也要重新開啟 Recent 確認。只有少於三場才回到 Finder 繼續。讀不到列表、房間標記不明或出現其他彈窗就停止，無法判讀不當成零場。唯讀檢查不會切換頁面。
+後台辨識到英文或日文三場上限提示，只確認一次。等待設定的時間（預設 175–200 秒），再切換到 Recent（新着マルチ）。同名不同房間分別計算，用網頁標記及房間右側的 Joined 圖示辨識。已滿員不代表已加入。至少三場時等待 30 秒，重新載入 Recent 並再查一次。即使重新載入回到 Finder，也要重新開啟 Recent 確認。少於三場時捲回頂端，再切回 Finder 核對原面板。辨識一般深色及折扣金色 EP。個別房間讀不清時，每個未知房間按最多一場計算。若最多仍少於三場且已有可判讀房間，便返回 Finder。其餘情況留在 Recent，等待 30 秒後再查。空白載入畫面不當作空列表。唯讀檢查不會切換頁面。
+
+英文單房滿員提示「This raid battle is full. You can't participate.」只按一次彈窗本身的 OK。確認提示消失後，返回原本的 Finder 面板繼續，不按 F5，也不增加場數。三場上限彈窗會再次核對當前提示和按鈕，後方清單變動不再取消確認。選人頁明確提示已結束或點數不足才嘗試重新整理一次。不自動確認補充道具，遇到驗證、其他不明提示或重複故障會停止。
 
 ### 英文七劍參戰頁
 
@@ -118,7 +120,7 @@
 - `raid_session.py` 控制參戰、等待、停止和休息。`windows_local.py` 和 `raid_reader.ps1` 核對前台視窗、遊戲網域及輸入位置。若系統限制 PowerShell、Chrome 沒提供頁面文字或有多個可見文件，工具會拒絕操作。
 - `Build-Windows.bat` 在 Windows 打包 PyInstaller 目錄版，需保留整個輸出目錄。個人參考不會自動打包。`packaging/launcher.c` 則是可攜版的原生啟動器，使用旁邊的 Python 執行環境。
 
-以下指令使用已安裝依賴的 Python，預設只跑離線測試。設定 `RECENT_IMAGE` 可測試兩個 Joined 標記的 479 × 1118 英文 Recent 畫面。另設 `LIST_IMAGE`、`PARTY_IMAGE` 與 `VERIFY_IMAGE` 環境變數，分別指向五列大巴樣本、已登記的參戰頁及英文驗證提示截圖，可重跑樣本測試。水大巴樣本測試另需設定 `WATER_IMAGE`、`READY_IMAGE`、`OFF_IMAGE` 和 `SUMMON_IMAGE`，並先登記水隊。選用的上限提示圖像特徵只保存在本機，公開版本使用網頁文字與按鈕判斷。原始樣本不隨原始碼公開。
+以下指令使用已安裝依賴的 Python，預設只跑離線測試。設定 `RECENT_IMAGE` 可測試兩個 Joined 標記的 479 × 1118 英文 Recent 畫面。可用 `MIXED_RECENT_IMAGE`、`NEW_LIMIT_IMAGE` 和 `FULL_RAID_IMAGE` 測試混合 EP、三場上限及單房滿員畫面。另設 `LIST_IMAGE`、`PARTY_IMAGE` 與 `VERIFY_IMAGE` 環境變數，分別指向五列大巴樣本、已登記的參戰頁及英文驗證提示截圖，可重跑樣本測試。水大巴樣本測試另需設定 `WATER_IMAGE`、`READY_IMAGE`、`OFF_IMAGE` 和 `SUMMON_IMAGE`，並先登記水隊。選用的上限提示圖像特徵只保存在本機，公開版本使用網頁文字與按鈕判斷。原始樣本不隨原始碼公開。
 
 ```powershell
 python prepare_ocr.py

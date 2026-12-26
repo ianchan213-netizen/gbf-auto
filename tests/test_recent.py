@@ -9,19 +9,19 @@ from PIL import Image
 from test_cdp_desk import listing, stub_page
 from test_current_panel import screen
 
-from cdp_engine import recent, limits, panel, session
+from cdp_engine import limits, panel, recent, session
 from cdp_engine.page import Page
 from raid_session import BreakClock, Resting
 from raid_vision import Unsafe, VerificationRequired
 
 
 def card(i, joined=True):
-    return dict(
-        name="Seofon (Impossible)",
-        key=str(i),
-        rect=[18, 401 + 129 * i, 441, 108],
-        joined=joined,
-    )
+    return {
+        "name": "Seofon (Impossible)",
+        "key": str(i),
+        "rect": [18, 401 + 129 * i, 441, 108],
+        "joined": joined,
+    }
 
 
 def view(n, epoch=1, **kw):
@@ -114,9 +114,106 @@ class RecentTests(unittest.TestCase):
         page = stub_page()
         page.frame = Mock(return_value=Image.new("RGB", (479, 1118)))
         page.tab.evaluate.return_value = view(1, recentRows=[card(0, False)])
-        with self.assertRaisesRegex(Unsafe, "空位"):
-            recent.wait_for_space(page, Mock())
+        emit = Mock()
+
+        def stop(delay):
+            if delay == recent.POLL:
+                page.stop.set()
+            page.check()
+
+        page.sleep.side_effect = stop
+        with self.assertRaisesRegex(Unsafe, "用户已停止"):
+            recent.wait_for_space(page, emit)
+        self.assertIn("第 1 行未读清", emit.call_args.args[0])
+        page.sleep.assert_any_call(30)
         page.tab.send.assert_not_called()
+
+    def test_two_joined_and_one_unknown_wait_for_fresh_badges(self):
+        page = stub_page()
+        uncertain = view(3, recentRows=[card(0), card(1), card(2, False)])
+        page.frame = Mock(return_value=Image.new("RGB", (479, 1118)))
+        page.tab.evaluate.side_effect = (
+            [uncertain] * 6 + [view(2, 2)] * 4 + [finder(2)] * 2
+        )
+        emit = Mock()
+        recent.wait_for_space(page, emit)
+        page.sleep.assert_any_call(30)
+        self.assertIn("最多 3 场", emit.call_args_list[0].args[0])
+        self.assertIn("Joined 2/3", emit.call_args.args[0])
+        self.assertEqual(
+            [c.args[0] for c in page.tab.send.call_args_list],
+            ["Page.reload", "Input.dispatchMouseEvent", "Input.dispatchMouseEvent"],
+        )
+
+    def test_one_joined_and_one_unknown_can_return_without_calling_it_empty(self):
+        page = stub_page()
+        uncertain = view(2, recentRows=[card(0), card(1, False)])
+        page.frame = Mock(return_value=Image.new("RGB", (479, 1118)))
+        page.tab.evaluate.side_effect = [uncertain] * 5 + [finder()] * 2
+        emit = Mock()
+        recent.wait_for_space(page, emit)
+        self.assertIn("最多 2 场", emit.call_args.args[0])
+        self.assertEqual(page.tab.send.call_count, 2)
+        self.assertEqual(page.tab.send.call_args.args[1]["x"], 360)
+
+    def test_scroll_back_before_finder_after_last_badge(self):
+        first = view(2, more=True, recentRows=[card(0), card(1, False)])
+        bottom = view(2, scroll=850, finderTab=None, recentRows=first["recentRows"])
+        page = stub_page()
+        page.frame = Mock()
+        page.tab.evaluate.side_effect = (
+            [first] * 5 + [bottom] * 5 + [first] * 4 + [finder()] * 2
+        )
+        with patch.object(recent, "badge", side_effect=[None, False]):
+            recent.wait_for_space(page, Mock())
+        requests = [
+            c.args[0].rsplit(")(", 1)[-1] for c in page.tab.evaluate.call_args_list
+        ]
+        self.assertLess(requests.index('"recentMore")'), requests.index('"recentTop")'))
+        self.assertEqual(page.tab.send.call_count, 2)
+        self.assertEqual(page.tab.send.call_args.args[1]["x"], 360)
+
+    def test_uniform_dark_or_flat_red_stripe_is_not_ep(self):
+        for colour in ((62, 61, 61), (180, 49, 35)):
+            im = Image.new("RGB", (478, 1143), colour)
+            self.assertIsNone(
+                recent.badge(im, (19, 227, 441, 108), (212, 1104), im.size)
+            )
+
+    @unittest.skipUnless(os.environ.get("MIXED_RECENT_IMAGE"), "private mixed EP image")
+    def test_mixed_ep_crew_friend_chat_and_one_joined(self):
+        with Image.open(os.environ["MIXED_RECENT_IMAGE"]) as src:
+            original = src.convert("RGB")
+        for scale in (0.65, 0.8, 1, 1.25, 1.5, 2):
+            im = original.resize(tuple(round(v * scale) for v in original.size))
+            for x, y, w, h in [
+                (19, 227, 441, 108),
+                (15, 224, 449, 112),
+                (0, 219, 478, 129),
+                (19, 227, 417, 108),
+                (19, 227, 429, 108),
+            ]:
+                rows = [
+                    card(i, False) | {"rect": [x, y + i * 129, w, h]} for i in range(7)
+                ]
+                s = view(
+                    7, recentRows=rows, width=478, height=1143, viewport=[212, 1104]
+                )
+                self.assertEqual(
+                    [
+                        recent.badge(im, r["rect"], s["viewport"], original.size)
+                        for r in rows
+                    ],
+                    [False, False, False, True, False, False, False],
+                )
+                page = stub_page()
+                page.frame = Mock(return_value=im)
+                page.tab.evaluate.side_effect = [s] * 5 + [finder()] * 2
+                emit = Mock()
+                recent.wait_for_space(page, emit)
+                self.assertIn("Joined 1/3", emit.call_args.args[0])
+                self.assertEqual(page.tab.send.call_count, 2)
+                self.assertEqual(page.tab.send.call_args.args[1]["x"], 360)
 
     def test_same_raid_id_counted_once_different_ids_same_name_count_separately(self):
         state = view(3, recentRows=[card(1), card(1), card(2)])
@@ -191,7 +288,7 @@ class RecentTests(unittest.TestCase):
                 (0, 393, 479, 129),
             ]:
                 rows = [
-                    card(i, False) | dict(rect=[x, y + i * 129, w, h]) for i in range(5)
+                    card(i, False) | {"rect": [x, y + i * 129, w, h]} for i in range(5)
                 ]
                 s = view(5, recentRows=rows)
                 self.assertEqual(
