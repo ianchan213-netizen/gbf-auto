@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 DEFAULT_TIERS = ((2, 50), (4, 70), (99, 90))
 PERCIVAL = ("ケーニヒ・ベシュテレン", "koenig dekret")
+QUEST_RESULT_ROUTE = re.compile(r"result/(?:empty/)?([0-9]+)/?")
+_NO_LOOT = "there isn't any loot you can collect from this battle."
 RESULT_MARKERS = (
     "QUEST RESULT",
     "獲得経験値",
@@ -60,10 +62,20 @@ def is_limit(text):
     )
 
 
+def is_empty_quest_result(text, url):
+    """The heading and Quests button can be images. Only match on a quest result route."""
+    route = urlsplit(url or "").fragment
+    if not QUEST_RESULT_ROUTE.fullmatch(route):
+        return False
+    return route.startswith("result/empty/") or _NO_LOOT in _fold(text).replace("’", "'")
+
+
 def is_result(text, url):
     fragment = urlsplit(url or "").fragment
-    return fragment.split("/", 1)[0] == "result_multi" or any(
-        marker in (text or "") for marker in RESULT_MARKERS
+    return (
+        fragment.split("/", 1)[0] == "result_multi"
+        or (fragment.startswith("result/") and is_empty_quest_result(text, url))
+        or any(marker in (text or "") for marker in RESULT_MARKERS)
     )
 
 

@@ -1885,6 +1885,15 @@ class FreshUserTests(unittest.TestCase):
             self.addCleanup(p.stop)
         return g.run_session(opts)
 
+    def test_connection_check_uses_explicit_profile_instead_of_last_port(self):
+        with mock.patch.object(g, 'read_sticky_port', return_value=1234) as sticky, \
+             mock.patch.object(g.cdp, 'port_alive', return_value=True), \
+             mock.patch.object(g, 'existing_port', return_value=5678) as lookup:
+            self.assertEqual(g.find_live_port('profile'), 5678)
+            sticky.assert_not_called()
+            lookup.assert_called_once_with('profile')
+            self.assertEqual(g.find_live_port(), 1234)
+
     def test_new_session_resolves_its_own_list_and_clears_prior_actions(self):
         with mock.patch.object(g, 'read_text', return_value='トップページ'), \
              mock.patch.object(g.cdp, 'find_bookmark_url', return_value=None), \
@@ -1948,7 +1957,7 @@ class FreshUserTests(unittest.TestCase):
              mock.patch.object(g, 'run') as normal_run:
             reason = self._session(one_cycle=True, one_cycle_loop=True)
         self.assertIn('單次流程完成', reason)
-        one.assert_called_once_with(url=None, loop=True)
+        one.assert_called_once_with(url=None, loop=True, cycle_clock=None, auto_resume=False)
         cleanup.assert_not_called()
         normal_run.assert_not_called()
 

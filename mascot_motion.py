@@ -146,7 +146,15 @@ class MascotRig:
             for row, (y0, y1) in enumerate(zip(rows, rows[1:]))
             for col, (x0, x1) in enumerate(zip(columns, columns[1:]))
         ]
-        return nodes, cells, stride
+        # A quad with four stationary corners always maps to itself. Keep
+        # those pixels from the original art instead of resampling every frame.
+        self.moving_mask = Image.new("1", self.art.size)
+        moving = []
+        for rect, i in cells:
+            if any(any(nodes[j][2:]) for j in (i, i + stride, i + stride + 1, i + 1)):
+                moving.append((rect, i))
+                self.moving_mask.paste(255, rect)
+        return nodes, moving, stride
 
     def node(self, sx, sy):
         x, y = sx / self.width, sy / self.height
@@ -196,5 +204,6 @@ class MascotRig:
             for rect, i in cells
         ]
         source = self.art if art is None else art
-        return source.transform(source.size, Image.Transform.MESH, mesh,
-                                resample=Image.Resampling.BICUBIC)
+        moving = source.transform(source.size, Image.Transform.MESH, mesh,
+                                  resample=Image.Resampling.BICUBIC)
+        return Image.composite(moving, source, self.moving_mask)

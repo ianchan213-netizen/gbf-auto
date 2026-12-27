@@ -147,7 +147,7 @@ def mmss(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
-APP_VERSION = "5.2.2"
+APP_VERSION = "5.2.3"
 MASCOT_LABELS = {"random": "隨機", "dragon": "防禦龍", "cat": "極其貓", "whale": "哦鯨鯨"}
 
 
@@ -171,6 +171,7 @@ class Desk(ConsoleViews):
         self.bus = queue.Queue()
         self.runtime = RT
         self.preset_running = False
+        self.preset_mode = None
         self.stop = self.runtime.stop_event
         self.running_cdp = False
         self.phase = DisplayVar(value="就绪")
@@ -190,10 +191,11 @@ class Desk(ConsoleViews):
         self.repeat = tk.BooleanVar(value=False)
         self.refresh = tk.BooleanVar(value=False)
         self.status = DisplayVar(value="就绪 · 尚未操作游戏")
-        self.timing = tk.StringVar(value="00:00")
+        self.timing = DisplayVar(value="00:00")
         self.label = DisplayVar(value="本地运行时长")
         self.auto_resume = tk.BooleanVar(value=True)
         self.auto_run = False
+        self.cycle_resting = False
         self.follow_tiers = tk.BooleanVar(value=True)
         self.backend = tk.StringVar(value="cdp")
         self.water_profile = tk.BooleanVar(value=water.FILE.is_file())
@@ -294,7 +296,9 @@ class Desk(ConsoleViews):
         mascot = self.mascot_preference
         if mascot == "random":
             mascot = choice(tuple(MASCOTS))
-        self.mascot_panel = MascotPanel(self.portrait, self.theme_mode, mascot=mascot)
+        self.mascot_motion = tk.BooleanVar(value=appearance.get("motion") is not False)
+        self.mascot_panel = MascotPanel(self.portrait, self.theme_mode, mascot=mascot,
+                                        animated=self.mascot_motion.get())
         self.mascot_panel.pack(fill="both", expand=True)
         self.mascot_panel.configure(cursor="hand2")
         self.mascot_panel.bind("<Button-1>", self.toggle_mascot_summary)
@@ -313,7 +317,11 @@ class Desk(ConsoleViews):
         picker = ttk.Frame(self.portrait, style="RaidCardBody.TFrame", padding=(7, 5))
         picker.pack(fill="x")
         ttk.Label(picker, text="看板娘", style="RaidCardBody.TLabel").pack(side="left", padx=(0, 8))
-        self.mascot_picker = ttk.Combobox(picker, state="readonly", width=11,
+        self.motion_toggle = ttk.Checkbutton(
+            picker, text="動畫", variable=self.mascot_motion, style="Panel.TCheckbutton",
+            command=self.toggle_mascot_motion)
+        self.motion_toggle.pack(side="right", padx=(8, 0))
+        self.mascot_picker = ttk.Combobox(picker, state="readonly", width=6,
                                          values=tuple(MASCOT_LABELS.values()))
         self.mascot_picker.set(MASCOT_LABELS[self.mascot_preference])
         self.mascot_picker.pack(side="left", fill="x", expand=True)
@@ -674,6 +682,14 @@ class Desk(ConsoleViews):
         except OSError as exc:
             self.status.set(f"外觀設定無法儲存 · {exc}")
 
+    def toggle_mascot_motion(self):
+        enabled = self.mascot_motion.get()
+        self.mascot_panel.set_animated(enabled)
+        try:
+            save_appearance(motion=enabled)
+        except OSError as exc:
+            self.status.set(f"外觀設定無法儲存 · {exc}")
+
     def toggle_mascot_summary(self, event=None):
         self.mascot_panel.blink_on_click()
         if self.mascot_summary.winfo_manager():
@@ -899,8 +915,10 @@ class Desk(ConsoleViews):
             "running" if self.thread else "stopped" if rt.finished_at else "idle"
         )
         self.mascot_panel.set_status(portrait_status)
-        self.phase_badge.configure(bg=C.DANGER_DARK if self.alert else C.SUCCESS,
-                                   fg=C.WHITE if self.alert else C.SUCCESS_TEXT)
+        colors = (C.DANGER_DARK, C.WHITE) if self.alert else (C.SUCCESS, C.SUCCESS_TEXT)
+        if colors != getattr(self, "_badge_colors", None):
+            self.phase_badge.configure(bg=colors[0], fg=colors[1])
+            self._badge_colors = colors
         if waiting and self.thread:
             self.wait_label.set(
                 "下次检查  " + mmss(max(0, math.ceil(waiting - time.monotonic())))
@@ -991,7 +1009,9 @@ class Desk(ConsoleViews):
             if kind == "preset":
                 from desk_presets import validate
                 validate(opts)
-                opts = dict(opts, _skip_cutin=self.skip_cutin.get(), _maximum=self.maximum.get())
+                opts = dict(opts, _skip_cutin=self.skip_cutin.get(), _maximum=self.maximum.get(),
+                            _auto_resume=opts["mode"] == "loop" and self.backend.get() == "cdp"
+                            and self.auto_resume.get())
             if self.backend.get() == "cdp" and kind in ("join", "preview", "watch", "diagnose"):
                 opts = cdp_session.Config(
                     opts,
@@ -1012,10 +1032,12 @@ class Desk(ConsoleViews):
             return
         self.alert = False
         self.banner.configure(bg=C.BG, fg=C.INK)
-        self.auto_run = isinstance(opts, cdp_session.Config) and opts.auto_resume
+        self.auto_run = (opts["_auto_resume"] if kind == "preset"
+                         else isinstance(opts, cdp_session.Config) and opts.auto_resume)
         self.clock.limit = mins * 60
         self.finished = False
         self.preset_running = kind == "preset"
+        self.preset_mode = opts["mode"] if self.preset_running else None
         self.running_cdp = self.preset_running or (kind == "join" and isinstance(opts, cdp_session.Config))
         from desk_rules import protection_rules, run_rules
         rules = run_rules(kind, opts, minutes=mins, backend=self.backend.get(),
@@ -1087,10 +1109,11 @@ class Desk(ConsoleViews):
                     "one_cycle": options["mode"] != "presets",
                     "one_cycle_loop": options["mode"] == "loop",
                     "one_cycle_url": options["one_cycle_url"],
+                    "auto_resume": options["_auto_resume"],
                     "skip_cutin": options["_skip_cutin"],
                     "max_battles": options["_maximum"],
-                }, initialized=True)
-                emit(reason)
+                }, initialized=True, cycle_clock=self.clock)
+                emit(self.runtime.reason or reason)
                 return
             if kind in ("join", "timer"):
                 self.clock.start()
@@ -1190,7 +1213,8 @@ class Desk(ConsoleViews):
         )
 
     def check_preset_limit(self):
-        if (self.preset_running and self.thread and self.runtime.running
+        # The retreat loop handles its own clock between completed rounds.
+        if (self.preset_running and self.preset_mode != "loop" and self.thread and self.runtime.running
                 and not self.stop.is_set() and not self.runtime.stop_requested
                 and self.clock.due()):
             self.safe_stop()
@@ -1222,6 +1246,7 @@ class Desk(ConsoleViews):
                     self.clock.rest()
                     self.finished = False
                 self.preset_running = False
+                self.preset_mode = None
                 if self.runtime.running:
                     self.runtime.session_finish()
                 self.pause_btn.configure(text=trad("暂停"),
@@ -1250,17 +1275,23 @@ class Desk(ConsoleViews):
             self.status.set(msg if len(msg) <= 70 else msg[:62] + "… 详见日志")
             if "秒后检查" not in msg:
                 self.append(msg)
+        cycle_resting = self.preset_mode == "loop" and self.auto_run and self.clock.until is not None
+        if self.cycle_resting != cycle_resting:
+            self.cycle_resting = cycle_resting
+            self.refresh_history()
+            if not cycle_resting and self.thread and not self.runtime.stop_requested:
+                self.rest_btn.config(state="normal")
+                self.status.set("定时休息结束 · 继续原关卡循环")
         if self.clock.until is not None:
             self.label.set("剩余休息时间")
             self.timing.set(mmss(math.ceil(self.clock.left())))
             if self.clock.left() > 0:
                 if not self.alert:
-                    resume = self.auto_run and not self.stop.is_set()
-                    how = (
-                        "结束后复查原面板并继续 · F8 取消"
-                        if resume
-                        else "结束后手动继续"
-                    )
+                    resume = self.auto_run and not self.stop.is_set() and not self.runtime.stop_requested
+                    how = "结束后手动继续"
+                    if resume:
+                        how = ("结束后复查结算并继续原关卡 · F8 取消" if self.preset_mode == "loop"
+                               else "结束后复查原面板并继续 · F8 取消")
                     self.status.set(
                         f"休息中 · 本次 {self.clock.last_minutes} 分钟 · {how}"
                     )

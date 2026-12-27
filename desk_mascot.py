@@ -140,17 +140,17 @@ def halo_art(art, mask, color):
 class MascotPanel(tk.Canvas):
     WIDTH = 282
     FRAME_MS = 50
-    MESH_INTERVAL = .05
+    MESH_INTERVAL = .10
     STOP_POSE_SECONDS = 1.65
     FLASH_SECONDS = .28
     STAR_TRAVEL_SECONDS = 88
 
-    def __init__(self, parent, mode, mascot="dragon"):
+    def __init__(self, parent, mode, mascot="dragon", *, animated=True):
         super().__init__(parent, width=self.WIDTH, height=220, highlightthickness=0)
         self.assets = Path(__file__).with_name("assets")
         with Image.open(self.assets / "raid-mascot-starfield.png") as source:
+            source.thumbnail((360, 720), Image.Resampling.LANCZOS)
             art = source.convert("RGBA")
-        self.halo_sprite = load_sprite(self.assets, MASCOTS["dragon"][0], 8)
         self.base_card = star_card(art)
         self.fitted_base = None
         self.sky_shadows = None
@@ -162,13 +162,13 @@ class MascotPanel(tk.Canvas):
         self.rig = None
         self.lit_sprites = {}
         self.last_sprite_frame = float("-inf")
-        self.last_blink_stage = 0
         self.click_blink_pending = False
         self.click_blink_at = float("-inf")
         self.character_frame = None
         self.stop_photo = None
         self.stop_started = None
         self.card_size = None
+        self.animated = animated
         self.motion_job = None
         self.motion_origin = monotonic()
         self.border = self.create_rectangle(0, 0, 0, 0, width=2)
@@ -196,7 +196,7 @@ class MascotPanel(tk.Canvas):
         if mascot == self.mascot:
             return
         sprite, stop_sprite, muzzle = MASCOTS[mascot]
-        body = self.halo_sprite if mascot == "dragon" else load_sprite(self.assets, sprite, 8)
+        body = load_sprite(self.assets, sprite, 8)
         stop = load_sprite(self.assets, stop_sprite, 16)
         self.mascot, self.sprite, self.stop_sprite, self.muzzle = mascot, body, stop, muzzle
         self.idle_offset_x = .05 if mascot == "whale" else 0
@@ -212,7 +212,25 @@ class MascotPanel(tk.Canvas):
         self.fitted_cards.clear()
         self.fitted_stop_cards.clear()
         self.update_card()
-        self.show_motion(monotonic() - self.motion_origin)
+        self.redraw_pose()
+
+    def redraw_pose(self):
+        self.show_motion(monotonic() - self.motion_origin if self.animated else 0)
+
+    def set_animated(self, enabled):
+        if enabled == self.animated:
+            return
+        self.animated = enabled
+        if enabled:
+            self.start_motion()
+        else:
+            self.stop_motion()
+            self.click_blink_pending = False
+            self.click_blink_at = float("-inf")
+            if self.stop_started is not None:
+                self.hide_stop_effect()
+            self.character_frame = None
+            self.redraw_pose()
 
     def fitted_card(self, mask):
         mask = mask.resize(self.fitted_base.size, Image.Resampling.BICUBIC)
@@ -224,12 +242,15 @@ class MascotPanel(tk.Canvas):
             self.status = status
             self.update_card()
             self.last_sprite_frame = float("-inf")
+            if not self.animated:
+                self.redraw_pose()
 
     def play_stop_effect(self):
-        self.stop_started = monotonic() - self.motion_origin
+        if self.animated:
+            self.stop_started = monotonic() - self.motion_origin
 
     def blink_on_click(self):
-        self.click_blink_pending = True
+        self.click_blink_pending = self.animated
 
     def update_card(self):
         if self.size is None:
@@ -256,8 +277,11 @@ class MascotPanel(tk.Canvas):
             self.stop_motion()
             return
         size = (event.width - 12, event.height - 12)
-        if size != self.size:
-            self.size = size
+        # Extra space around the 1:2 card only changes its canvas position.
+        width = min(size[0], size[1] // 2)
+        fit = (width, width * 2)
+        if fit != self.size:
+            self.size = fit
             self.fitted_cards.clear()
             self.fitted_stop_cards.clear()
             self.fitted_base = None
@@ -266,12 +290,14 @@ class MascotPanel(tk.Canvas):
             self.lit_sprites.clear()
             self.character_frame = None
             self.stop_photo = None
-        self.update_card()
-        self.show_motion(monotonic() - self.motion_origin)
+            self.update_card()
+            self.redraw_pose()
+        else:
+            self.update_card()
         self.start_motion()
 
     def start_motion(self, event=None, *, delay=None):
-        if self.motion_job is None and self.winfo_ismapped() and self.card_size:
+        if self.animated and self.motion_job is None and self.winfo_ismapped() and self.card_size:
             self.motion_job = self.after(self.FRAME_MS if delay is None else delay, self.animate)
 
     def stop_motion(self, event=None):
@@ -311,17 +337,18 @@ class MascotPanel(tk.Canvas):
         click_blink = sin(pi * age / .25) if 0 <= age < .25 else 0
         blink = max(blink_amount(elapsed), click_blink)
         blink_stage = round(blink * 8)
-        if (self.character_frame is None or blink_stage != self.last_blink_stage
+        if (self.character_frame is None
                 or elapsed - self.last_sprite_frame >= self.MESH_INTERVAL - .005):
             if self.status not in self.lit_sprites:
                 self.lit_sprites[self.status] = rim_light(
                     self.rig.art, HALO_COLORS[self.status][0])
-            self.character_frame = self.rig.render(
-                elapsed, blink, art=self.lit_sprites[self.status])
+            self.character_frame = self.rig.render_mesh(elapsed, art=self.lit_sprites[self.status])
             self.last_sprite_frame = elapsed
-            self.last_blink_stage = blink_stage
         breath = sin(2 * pi * elapsed / 5.8)
         frame = self.character_frame
+        if blink_stage:
+            # Blinks stay at the display frame rate without warping the body again.
+            frame = Image.alpha_composite(frame, self.rig.eyelid_overlay(blink_stage))
         left = round((width - frame.width) / 2 +
                      width * (self.idle_offset_x + .002 * sin(elapsed * .49)))
         top = round((height - frame.height) / 2 - height * .004 * breath)
@@ -329,14 +356,16 @@ class MascotPanel(tk.Canvas):
         card.paste(frame, (left, top), frame)
         self.card_photo.paste(card)
 
+    def hide_stop_effect(self):
+        self.stop_started = None
+        for item in (self.gunner, self.muzzle_flash, self.flash_core):
+            self.itemconfigure(item, state="hidden")
+
     def show_stop_effect(self, elapsed, x, y, width, height):
         age = elapsed - self.stop_started if self.stop_started is not None else float("inf")
         if age >= self.STOP_POSE_SECONDS:
             if self.stop_started is not None:
-                self.stop_started = None
-                self.itemconfigure(self.gunner, state="hidden")
-                self.itemconfigure(self.muzzle_flash, state="hidden")
-                self.itemconfigure(self.flash_core, state="hidden")
+                self.hide_stop_effect()
             return False
 
         if self.stop_photo is None:

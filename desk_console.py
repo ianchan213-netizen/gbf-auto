@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import deque
+from functools import lru_cache
+import re
 import tkinter as tk
 from tkinter import font as tkfont, ttk
 
@@ -112,6 +114,19 @@ def log_line(row):
     return f"{row['ts']}   {row['text']}\n"
 
 
+# OpenCC already breaks phrases at these separators. Cache the recurring
+# Chinese fragments independently of changing timestamps, URLs and counters.
+_LOG_BOUNDARIES = re.compile(r"([\s（）：，。]+)")
+
+
+@lru_cache(maxsize=LOG_CAPACITY)
+def display_message(text):
+    if text.isascii():
+        return text
+    return "".join(part if i % 2 or part.isascii() else trad(part)
+                   for i, part in enumerate(_LOG_BOUNDARIES.split(text)))
+
+
 class RecentActions(ttk.Frame):
     """Read-only, scrollable snapshot of the latest activity."""
 
@@ -135,7 +150,11 @@ class RecentActions(ttk.Frame):
         self.rowconfigure(0, weight=1)
         self.canvas.grid(row=0, column=0, sticky="nsew")
         self.scrollbar.grid(row=0, column=1, sticky="ns")
-        self.canvas.bind("<Configure>", lambda event: self.refresh())
+        self._refresh_job = None
+        self._follow_latest = False
+        self._fitted = {}
+        self.canvas.bind("<Configure>", self.request_refresh)
+        self.canvas.bind("<Map>", self.request_refresh)
         self.canvas.bind("<MouseWheel>", self.scroll_wheel)
         self.icons = {
             level: control_icon(self, name, role)["image"][0]
@@ -152,13 +171,33 @@ class RecentActions(ttk.Frame):
 
     def append(self, row):
         self.rows.appendleft(row)
-        self.refresh()
-        self.canvas.yview_moveto(0)
+        self._follow_latest = True
+        self.request_refresh()
+
+    def request_refresh(self, event=None):
+        if self._refresh_job is None and self.canvas.winfo_viewable():
+            self._refresh_job = self.after_idle(self.refresh)
+
+    def fit_message(self, text, available):
+        message = " ".join(display_message(text).splitlines())
+        if self.font.measure(message) <= available:
+            return message
+        lo, hi = 0, len(message)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if self.font.measure(message[:mid] + "…") <= available:
+                lo = mid
+            else:
+                hi = mid - 1
+        return message[:lo] + "…"
 
     def refresh(self):
+        if self._refresh_job is not None:
+            self.after_cancel(self._refresh_job)
+            self._refresh_job = None
         canvas = self.canvas
         width = canvas.winfo_width()
-        if width <= self.icon_end + 24:
+        if not canvas.winfo_viewable() or width <= self.icon_end + 24:
             return
         height = self.line_height * len(self.rows)
         canvas.configure(background=C.SURFACE, scrollregion=(0, 0, width, height))
@@ -167,6 +206,7 @@ class RecentActions(ttk.Frame):
             canvas.create_line(boundary, 0, boundary, height, fill=C.LINE)
         body_start = self.icon_end + 8
         available = width - body_start - 8
+        fitted = {}
         for i, row in enumerate(self.rows):
             top = i * self.line_height
             middle = top + self.line_height // 2
@@ -177,17 +217,16 @@ class RecentActions(ttk.Frame):
                 level = "ok"
             canvas.create_image((self.time_end + self.icon_end) / 2, middle,
                                 image=self.icons.get(level, self.icons["info"]))
-            message = " ".join(trad(row["text"]).splitlines())
-            if self.font.measure(message) > available:
-                lo, hi = 0, len(message)
-                while lo < hi:
-                    mid = (lo + hi + 1) // 2
-                    if self.font.measure(message[:mid] + "…") <= available:
-                        lo = mid
-                    else:
-                        hi = mid - 1
-                message = message[:lo] + "…"
+            key = row["text"], available
+            message = self._fitted.get(key)
+            if message is None:
+                message = self.fit_message(*key)
+            fitted[key] = message
             canvas.create_text(body_start, middle, text=message, anchor="w", fill=C.INK, font=self.font)
+        self._fitted = fitted
+        if self._follow_latest:
+            canvas.yview_moveto(0)
+            self._follow_latest = False
 
 
 class ConsoleViews:
@@ -369,6 +408,8 @@ class ConsoleViews:
                 side="right", padx=2
             )
         self.cleared_until = 0
+        self._history_key = None
+        self._displayed = deque()
         self.search.trace_add("write", self.refresh_history)
         self.level.trace_add("write", self.refresh_history)
         self.tabs.bind("<<NotebookTabChanged>>", self.refresh_history)
@@ -378,22 +419,45 @@ class ConsoleViews:
         rows = [r for r in rows if r["seq"] > self.cleared_until]
         rows = self.runtime.filter_entries(rows, None, LEVELS[trad(self.level.get())])
         query = trad(self.search.get().strip()).casefold()
-        return [r for r in rows if not query or query in trad(r["text"] or "").casefold()]
+        return [r for r in rows if not query or query in display_message(r["text"] or "").casefold()]
 
     def refresh_history(self, *_):
         if self.tabs.index("current") != 1:
             return
         rows = self.history_rows()
-        y = self.history.yview()[0]
-        self.history.configure(state="normal")
-        self.history.delete("1.0", "end")
-        for r in rows:
-            self.history.insert("end", trad(log_line(r)), r["level"])
-        self.history.configure(state="disabled")
+        key = (self.runtime, self.cleared_until, self.search.get(), self.level.get())
+        rebuild = self._history_key != key
+        dropped = 0
+        if rebuild:
+            self._displayed.clear()
+        else:
+            # With a fixed filter the runtime can only evict old rows from
+            # the head and append to the tail. One message may span lines.
+            while self._displayed and (not rows or self._displayed[0][0] < rows[0]["seq"]):
+                dropped += self._displayed.popleft()[1]
+        new_rows = rows[len(self._displayed):]
+        if rebuild or dropped or new_rows:
+            y = self.history.yview()[0] if rebuild else None
+            self.history.configure(state="normal")
+            try:
+                if rebuild:
+                    self.history.delete("1.0", "end")
+                elif dropped:
+                    self.history.delete("1.0", f"{dropped + 1}.0")
+                parts = []
+                for row in new_rows:
+                    line = f"{row['ts']}   {display_message(row['text'])}\n"
+                    parts.extend((line, row["level"]))
+                    self._displayed.append((row["seq"], line.count("\n")))
+                if parts:
+                    self.history.insert("end", *parts)
+                self._history_key = key
+            finally:
+                self.history.configure(state="disabled")
+            if not self.follow.get() and y is not None:
+                self.history.yview_moveto(y)
         if self.follow.get():
             self.history.see("end")
-        else:
-            self.history.yview_moveto(y)
         self.history_info.set(f"匹配 {len(rows)} 条  ·  缓存 {LOG_CAPACITY} 条")
 
     def copy_history(self):

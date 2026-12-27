@@ -1,6 +1,6 @@
 """Read-only descriptions of the settings captured for a desktop run."""
 
-from desk_language import trad
+from desk_language import DisplayVar, trad
 from desk_theme import Palette as C
 from cdp_engine.idle import IDLE_MIN_SECONDS, IDLE_MAX_SECONDS
 import time
@@ -54,6 +54,9 @@ def run_rules(kind, options, *, minutes, backend, preset=None):
                     f"{count} 人基準 → {hp}%" for count, hp in preset[f"hp_thresholds_{n}"])))
         else:
             rows.append(("流程", "單次撤退" if preset["mode"] == "once" else "循環撤退"))
+            if preset["mode"] == "loop":
+                rows.append(("定時休息後續行", "複查本場結算後繼續原關卡"
+                             if preset.get("_auto_resume") else "關閉，需手動繼續"))
         if preset["mode"] == "presets":
             rows.append(("捲動上限", str(preset["list_scroll_max"])))
     game = getattr(options, "game", options)
@@ -140,10 +143,10 @@ class RulesView:
         import tkinter as tk
         from tkinter import ttk
 
-        self.phase = tk.StringVar(value="尚未執行")
-        self.wait_line = tk.StringVar(value="尚無等待紀錄")
-        self.click_line = tk.StringVar(value="尚無點擊紀錄")
-        self.idle_line = tk.StringVar(value="靜止監測 · 目前未計時")
+        self.phase = DisplayVar(value="尚未執行")
+        self.wait_line = DisplayVar(value="尚無等待紀錄")
+        self.click_line = DisplayVar(value="尚無點擊紀錄")
+        self.idle_line = DisplayVar(value="靜止監測 · 目前未計時")
         live = tk.Frame(parent, bg=C.SURFACE, highlightbackground=C.LINE, highlightthickness=1)
         live.pack(fill="x", padx=16, pady=(12, 0))
         for variable in (self.idle_line, self.wait_line, self.click_line):
@@ -164,13 +167,13 @@ class RulesView:
         session = snapshot.get("session") or {}
         running = bool(session.get("running"))
         phase = session.get("phase_label") or "閒置"
-        self.phase.set(trad(f"目前階段 · {phase}" if running else "上次執行設定" if session.get("started_at") else "目前未執行"))
+        self.phase.set(f"目前階段 · {phase}" if running else "上次執行設定" if session.get("started_at") else "目前未執行")
         rows = (snapshot.get("options") or {}).get("rules") or []
         stats = snapshot.get("stats") or {}
-        self.idle_line.set(trad(idle_line(stats, running=running)))
+        self.idle_line.set(idle_line(stats, running=running))
         delay, offset = observation_lines(stats)
-        self.wait_line.set(trad(delay))
-        self.click_line.set(trad(offset))
+        self.wait_line.set(delay)
+        self.click_line.set(offset)
         live = [(label, stats[key]) for key, label in (("active_target", "已確認目標"), ("active_action", "戰鬥方式")) if stats.get(key)]
         protections = (snapshot.get("options") or {}).get("protections") or []
         keys = {key for key, _ in protections}
