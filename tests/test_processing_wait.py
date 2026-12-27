@@ -128,6 +128,27 @@ class ProcessingTests(unittest.TestCase):
             with self.assertRaises(g.CaptchaDetected):
                 g._recover_refreshed_turn_one(URL)
 
+    def test_failed_initial_attack_keeps_post_refresh_recovery(self):
+        rule = g.BattleRefresh(now=lambda: self.t)
+        rule.deadline = 11
+        first = dict(url=URL, ready=True, turn="1", attack=True, full_active=False)
+        with patch.object(g, "battle_state", side_effect=lambda: dict(first, turn="2")
+                          if self.t >= 30 else first), \
+             patch.object(g, "_wait_one_cycle_battle", return_value=first), \
+             patch.object(g, "click_one_cycle_full", return_value=True), \
+             patch.object(g, "click_sel", return_value=False) as early_attack, \
+             patch.object(g, "_recover_refreshed_turn_one", return_value=True) as recovery:
+            self.assertTrue(g._wait_one_cycle_turn2(timeout=35, refresh_rule=rule))
+        early_attack.assert_called_once()
+        recovery.assert_called_once_with(URL)
+
+    def test_turn_two_with_unknown_dialog_stops_before_refresh(self):
+        state = dict(url=URL, ready=True, turn="2", dialog=True)
+        with patch.object(g, "battle_state", return_value=state):
+            self.assertFalse(g._wait_one_cycle_turn2(timeout=5))
+        self.reload.assert_not_called()
+        self.click.assert_not_called()
+
     def test_timed_full_reload_handles_processing_popup_before_turn_two(self):
         rule = g.BattleRefresh(now=lambda: self.t)
         rule.deadline = 5

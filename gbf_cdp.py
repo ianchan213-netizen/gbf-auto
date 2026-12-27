@@ -2555,6 +2555,7 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
     started = time.time()
     interval = CFG['poll_min']
     can_fallback_attack = True
+    initial_attack_attempted = False
     refreshed_turn_one = False
     idle_since = None
     battle_url = None
@@ -2573,13 +2574,13 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             log('！單次流程：TURN 2 前已離開戰鬥／出現結算（%s）-> 停止' % url[:100])
             return False
         t = turn_number(st)
-        if (t is not None and t >= 2
-                and not (refresh_rule and refresh_rule.pending)):
-            RT.stats(turn=str(t))
-            return True
         if st.get('dialog') and time.time() - started > 0.8:
             log('！單次流程：等 TURN 2 時出現非預期彈窗 -> 停止（不按任何 OK）')
             return False
+        if (t is not None and t >= 2 and not st.get('dialog')
+                and not (refresh_rule and refresh_rule.pending)):
+            RT.stats(turn=str(t))
+            return True
         now = time.time()
         if refresh_rule and not st.get('dialog') and refresh_rule.due():
             before = document_token()
@@ -2609,7 +2610,7 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
                     log('單次流程：刷新後 TURN 1 持續可操作 10 秒，已補按一次攻擊')
                 else:
                     log('單次流程：刷新後攻擊狀態已變更，繼續確認回合')
-        elif (can_fallback_attack and now - started >= 7
+        elif (can_fallback_attack and not initial_attack_attempted and now - started >= 7
                 and t == 1 and st.get('attack') and not st.get('full_active')
                 and not st.get('dialog') and not st.get('cutin', '').strip()):
             # A visible FULL button alone does not prove the battle started.
@@ -2618,8 +2619,9 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             if (fresh.get('url') == url and turn_number(fresh) == 1
                     and fresh.get('attack') and not fresh.get('full_active')
                     and not fresh.get('dialog') and not fresh.get('cutin', '').strip()):
-                can_fallback_attack = False
+                initial_attack_attempted = True
                 if click_sel('.btn-attack-start', jit=0):
+                    can_fallback_attack = False
                     log('單次流程：FULL 未推進回合，已補按一次攻擊')
                 else:
                     log('單次流程：攻擊鍵已不可點，繼續確認回合，不重按')
