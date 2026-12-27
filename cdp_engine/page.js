@@ -46,13 +46,15 @@
       return p && (Math.abs(p[0]-ok.point[0])>1 || Math.abs(p[1]-ok.point[1])>1);
     });
   const digits = all('#js-turn-num-count > div').map(e => /num-info(\d)/.exec(e.className)?.[1] || '').join('');
-  const full = all('.btn-auto').find(visible);
+  const fullButtons = all('.btn-auto').filter(visible);
+  const full = fullButtons.length === 1 ? fullButtons[0] : null;
   const result = {
     url: location.href, epoch: performance.timeOrigin, text,
     width: innerWidth, height: innerHeight, turn: Number(digits) || null,
     full: center(full),
-    attack: center(all('.btn-attack-start').find(visible)),
+    attack: uniquePoint('.btn-attack-start'),
     active: !!full && full.matches('[aria-pressed="true"],.active,.on,.is-active,.btn-auto-on'),
+    fullOff: !!full && full.matches('[aria-pressed="false"],.off,.is-off,.btn-auto-off'),
     cutin: all('.txt-cutin-party,.prt-cutin').filter(e =>
       visible(e) && !one('.txt-cutin-party',e)
     ).map(e => e.innerText.trim()).join(' ').slice(0,300),
@@ -65,6 +67,12 @@
     const cancel = control('.btn-usual-cancel', 'Cancel');
     result.cancel = cancel.point;
     result.controlsBlocked = ok.blocked || cancel.blocked;
+    // Some layouts put the entire party panel in a popup. An unrelated
+    // confirmation over the party must never inherit the background EP text.
+    result.partyDialog = !!(popup && cancel.point && !singleOK &&
+      document.elementFromPoint(...cancel.point)?.closest(popupSelector) === popup &&
+      /\bEP\s*:?\s*\d+\s*(?:>>|→|»)/i.test(popup.innerText || '') &&
+      /Drop Items|Auto Select/i.test(popup.innerText || ''));
   }
   const cards = all('div.btn-multi-raid');
   const field = (el, sel) => (one(sel,el)?.textContent || '').trim();
@@ -78,8 +86,10 @@
     // The two tab labels exist on both views. Use visible controls and the
     // contents of the selected view, not merely the presence of "Recent".
     const clean = t => (t || '').normalize('NFKC').trim().replace(/\s+/g,' ');
-    const label = el => clean(el.getAttribute('data-button-name') ||
-      el.getAttribute('data-buton-name') || el.innerText || el.textContent);
+    // An internal action name is not necessarily the displayed tab label.
+    const label = el => clean(el.innerText || el.textContent) ||
+      clean(el.getAttribute('aria-label') || el.getAttribute('data-button-name') ||
+        el.getAttribute('data-buton-name'));
     const ui = all('button,a,[role="tab"],[role="button"],div,li,span').filter(el =>
       !el.closest('.btn-multi-raid') && visible(el));
     const tab = re => {
@@ -97,8 +107,13 @@
       ui.some(el => /^(?:Events?|イベント)$/i.test(label(el)));
     const atRecent = !presets && !finder.active && (recent.active || filters);
     const atFinder = !recent.active && (presets || finder.active);
-    const assist = location.hash === '#quest/assist' && /Backup Requests|救援依頼一覧/i.test(text);
-    result.view = assist && recent.exists && finder.exists && atRecent !== atFinder ?
+    const assist = location.hash === '#quest/assist' && /Backup\s+Requests|救援依頼一覧/i.test(text);
+    // Some reloads render the selected Finder tab as an image. A populated
+    // preset panel and a unique, actionable Recent tab can only lead to
+    // reopening Recent. Never infer a free slot from Finder cards.
+    const finderPanel = presets && !filters && !recent.active && recent.point &&
+      result.refresh && cards.some(c => visible(c) && field(c,'.txt-raid-name'));
+    result.view = assist && recent.exists && (finder.exists || finderPanel) && atRecent !== atFinder ?
       (atRecent ? 'recent' : 'finder') : null;
     result.recentTab = recent.point;
     result.finderTab = finder.point;

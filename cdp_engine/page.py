@@ -43,6 +43,23 @@ def supporter(state):
     return bool(SUPPORTER.fullmatch(state["url"]))
 
 
+def current_raid_ok(state):
+    """The live entry control on a selected backup, independent of party layout."""
+    return bool(
+        supporter(state)
+        and "#quest/supporter_raid/" in state["url"]
+        and state.get("ok")
+        and not state.get("controlsBlocked")
+        and not state.get("done")
+        and not state.get("problem")
+        and not state.get("entryProblem")
+        and "roomFull" not in state
+        and not has_limit(state)
+        and state.get("okDialog") is None
+        and (not state.get("dialog") or state.get("partyDialog"))
+    )
+
+
 def supporter_controls(state):
     """Limit the button-based fallback to the observed Seofon raid route."""
     if (
@@ -502,7 +519,15 @@ class Page:
         self.check()
         return image
 
-    def _dispatch(self, point, state, *, recheck_row=None, confirm_entry=False):
+    def confirm_current_raid(self, state):
+        """Read the verification header, then use the actual OK in CSS pixels."""
+        self._writable()
+        if self.pending_entry or not current_raid_ok(state):
+            raise Unsafe("参战页已变化或已确认，未重复点击")
+        self._capture()
+        self._dispatch(state["ok"], state, confirm_entry=True, direct_entry=True)
+
+    def _dispatch(self, point, state, *, recheck_row=None, confirm_entry=False, direct_entry=False):
         self._writable()
         # A verification form may appear during OCR or target checking.
         # Always re-read immediately before pressing, never between down and up.
@@ -516,6 +541,8 @@ class Page:
             else "state"
         )
         guard = self.state(request)
+        if direct_entry and (self.pending_entry or not current_raid_ok(guard)):
+            raise Unsafe("参战 OK 不再可用或已确认，未点击")
         checked = (
             "url",
             "epoch",
@@ -529,10 +556,12 @@ class Page:
             "slot",
             "capacities",
             "active",
+            "fullOff",
             "full",
             "attack",
             "cutin",
             "cancel",
+            "partyDialog",
             "controlsBlocked",
             "pending",
             "refresh",
@@ -551,6 +580,10 @@ class Page:
                     fresh = self.state()
                     if any(fresh[k] != guard[k] for k in ("url", "epoch")):
                         break
+            if request == "panel" and changed == ["refresh"]:
+                # The position is stale. The search loop must reacquire its
+                # pinned panel before issuing any new input.
+                raise TargetChanged("列表刷新按钮已变化，未点击")
             raise Unsafe("点击前页面发生变化，已取消 · " + "、".join(changed))
         if request == "panel" and guard.get("targets") != state.get("targets"):
             raise Unsafe("点击前 Finder 副本已变化")
@@ -748,7 +781,11 @@ class Page:
             or latest.get(field) != state[field]
             or any(latest[k] != state[k] for k in ("url", "epoch", "turn"))
             or (field != "ok" and (latest["ok"] or latest["done"]))
-            or (field == "full" and (latest["active"] or latest["cutin"]))
+            or (field == "full" and (
+                latest["active"] or latest["cutin"] or latest.get("dialog")
+                or latest.get("attack") != state.get("attack")
+                or latest.get("fullOff") != state.get("fullOff")
+            ))
             or (field == "attack" and (
                 latest.get("full") or latest.get("active") or latest.get("cutin")
                 or latest.get("dialog") or not latest.get("turn")

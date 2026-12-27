@@ -8,6 +8,7 @@ from io import BytesIO
 from unittest.mock import Mock, patch
 
 from PIL import Image, ImageEnhance
+from refresh_fixture import disabled_refresh
 from test_cdp_desk import JP, listing, row, state, stub_page
 from test_supporter import URL, panel
 
@@ -245,6 +246,7 @@ class WindowReplayTests(unittest.TestCase):
         self.assertEqual(result, ((416, 755), []))
         self.assertIsNotNone(controls)
 
+    @patch("cdp_engine.battle.BattleRefresh", new=disabled_refresh)
     def test_fifth_of_six_at_95_percent_through_full_once(self):
         page = stub_page(siete=True)
         card = row(name=finder.SEOFON, capacity=6, count=5, hp=95, i=3)

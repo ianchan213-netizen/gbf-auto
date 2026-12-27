@@ -94,6 +94,29 @@ class Target:
             proportional=False,
         )
 
+    def only_filtered(self, state, tiered):
+        """Require readable rows. Unknown data is not proof of a normal miss."""
+        cards = state.get("cards")
+        if not cards or state.get("done"):
+            return False
+        for card in cards:
+            count, hp = card.get("count"), card.get("hp")
+            if (
+                card.get("name") != self.name
+                or card.get("capacity") != self.capacity
+                or not card.get("key")
+                or type(count) is not int
+                or not 0 < count <= self.capacity
+                or (
+                    tiered
+                    and count < self.capacity
+                    and (type(hp) not in (float, int) or not 0 <= hp <= 100)
+                )
+                or self.eligible(card, tiered)
+            ):
+                return False
+        return True
+
     def recheck(self, old, state, tiered):
         self.require(state)
         matches = [
@@ -123,7 +146,7 @@ def preview(state, opts, emit):
         emit(
             f"第 {row['i'] + 1} 行 · {row.get('count') or '?'}/{target.capacity} · {desc} · {badge}"
         )
-    action = "核对水大巴 Set A 和 READY" if target.use_water(opts) else "当前队伍 FULL"
+    action = "当前队伍 · 水大巴 READY 或 FULL" if target.use_water(opts) else "当前队伍 FULL"
     emit(f"{target.label} · {action} · 只读，未点击")
     return target
 
@@ -152,12 +175,39 @@ def wait_list(page, target=None):
     raise Stalled("没有读到当前面板的副本名称和人数上限")
 
 
-def search(page, target, opts, emit, on_dialog):
+def _refresh_state(page, target, opts, emit):
     state = wait_list(page, target)
-    if not state.get("refresh"):
-        raise Stalled("列表刷新按钮尚未就绪")
+    if state.get("scroll", 0) > 0:
+        page.state("top")
+        page.sleep(0.35)
+        state = wait_list(page, target)
+    for _ in range(6):
+        if state.get("refresh"):
+            return state
+        page.sleep(0.5)
+        state = wait_list(page, target)
+    if state.get("refresh"):
+        return state
+    if target.only_filtered(state, opts.tiered):
+        emit("当前可见房间均未达标，刷新按钮尚未就绪，稍后继续检查")
+        page.sleep(3)
+        return None
+    raise Stalled("列表刷新按钮持续不可用")
+
+
+def search(page, target, opts, emit, on_dialog):
+    state = _refresh_state(page, target, opts, emit)
+    if state is None:
+        return False
     old = policy.room_keys(state["cards"])
-    page.press(state, "refresh")
+    try:
+        page.press(state, "refresh")
+    except TargetChanged:
+        # No click was sent. Discard this snapshot and recheck the pinned panel.
+        wait_list(page, target)
+        emit("刷新按钮已变化，取消旧点击，6 秒后重新检查")
+        page.sleep(6)
+        return False
     empty = False
     for _ in range(15):
         page.sleep(0.4)

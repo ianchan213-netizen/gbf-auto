@@ -146,7 +146,7 @@ def mmss(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
-APP_VERSION = "5"
+APP_VERSION = "5.2.1"
 
 
 class Desk(ConsoleViews):
@@ -430,12 +430,12 @@ class Desk(ConsoleViews):
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=1)
         self.panel_hint()
         caption(self.current, "战斗方式", 3)
-        caption(self.current, "沿用当前队伍，开启 FULL 后返回列表", 3, 1)
+        caption(self.current, "沿用当前队伍，直接点参战 OK，开启 FULL", 3, 1)
         checks = tk.Frame(self.current, bg=C.SURFACE)
         checks.grid(row=4, column=0, columnspan=2, sticky="w")
         self.current_water = ttk.Checkbutton(
             checks, variable=self.water_profile,
-            text="核对水队 Set A" if water.FILE.is_file() else "水队尚未登记",
+            text="英文水大巴 · READY 或 FULL" if water.FILE.is_file() else "水队尚未登记",
         )
         self.current_water.pack(side="left", padx=(0, 14))
         self.controls.append(self.current_water)
@@ -780,11 +780,12 @@ class Desk(ConsoleViews):
             lines = [
                 "将操作专用 Chrome 当前 Finder 面板，不主动换本。",
                 self.panel_rule.get(),
-                "沿用当前队伍并开启 FULL。三场上限后等待并检查 Recent。",
+                "直接确认参战 OK，不核对队伍。请先选好队伍。参战可能消耗 EP。",
+                "开启 FULL。三场上限后等待并检查 Recent。",
                 "Joined 满 3 场时每 30 秒复查，少于 3 场才回 Finder。",
             ]
             if self.water_profile.get() and water.FILE.is_file():
-                lines.append("仅英文大巴核对水队 Set A，并检查 READY 与召唤。")
+                lines.append("仅英文大巴检查 READY 或 FULL，召唤后复查 FA。")
             if self.skip_cutin.get():
                 lines.append("普通 FULL 识别到帕西瓦尔三技动画后刷新一次。")
             if self.cleanup.get():

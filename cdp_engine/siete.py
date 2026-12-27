@@ -97,8 +97,9 @@ class Siete:
                 lambda im: party_check(im, False),
                 self.emit,
                 time.monotonic,
-                f"{name} · 已核对英文编成页，沿用当前队伍",
+                f"{name} · 沿用当前队伍",
                 seofon=seofon,
+                current_team=True,
             )
             confirmed = True
         for _ in range(80):
@@ -167,10 +168,10 @@ class CurrentFinder(Siete):
         using_water = self.target.use_water(self.opts.game)
         if self.page.runtime:
             self.page.runtime.stats(active_target=self.target.label,
-                                    active_action="水隊 Set A / READY" if using_water else "目前隊伍 FULL")
+                                    active_action="目前隊伍 / 水隊 READY" if using_water else "目前隊伍 FULL")
         if using_water:
             water.reference()
-        action = "核对水大巴 Set A 和 READY" if using_water else "沿用当前队伍 FULL"
+        action = "沿用当前队伍，检查水大巴 READY" if using_water else "沿用当前队伍 FULL"
         self.emit(f"已锁定 {self.target.label} · {action}")
 
     def wait_list(self):
@@ -185,10 +186,11 @@ class CurrentFinder(Siete):
         if self.target.use_water(self.opts.game):
             confirm_entry(
                 self.page,
-                water.party,
+                lambda im: party_check(im, False),
                 self.emit,
                 time.monotonic,
-                "水大巴 · 已核对 Set A 水队",
+                "水大巴 · 沿用当前队伍",
+                current_team=True,
             )
             water_turn(self.page, self.emit)
             return True

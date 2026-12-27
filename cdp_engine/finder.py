@@ -129,7 +129,15 @@ def select(
                 page.state("next")
                 page.sleep(0.4)
         return choose(page, row, pbhl, emit, False, panel, tiered)
-    emit("没有符合人数及 HP 条件的房间，6 秒后刷新列表")
+    # A cross-page miss can leave the refresh control outside the viewport.
+    # Restore the list before the cooldown, not after looking up that control.
+    if panel and (step or state.get("scroll", 0) > 0):
+        page.state("top")
+    emit(
+        "没有符合人数及 HP 条件的房间，6 秒后刷新列表"
+        if tiered
+        else "没有可加入的房间，6 秒后刷新列表"
+    )
     page.sleep(6)
     return False
 
@@ -143,7 +151,14 @@ def choose(page, row, pbhl, emit, priority, panel=None, tiered=True):
         f"{'优先房' if priority else '首个达标房'} · 第 {row['i'] + 1} 行 · {row['count']}/{cap} · HP {hp}"
     )
     if panel:
-        page.select_row(row, panel=panel, tiered=tiered)
+        try:
+            page.select_row(row, panel=panel, tiered=tiered)
+        except TargetChanged as exc:
+            # The guarded selection rejected this card before mouse-down.
+            # The next scan reads a fresh list and rechecks the pinned target.
+            emit(f"{exc} · 6 秒后重新检查列表")
+            page.sleep(6)
+            return False
     elif pbhl:
         page.select_row(row, pbhl=True)
     else:

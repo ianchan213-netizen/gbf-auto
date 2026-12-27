@@ -27,6 +27,7 @@ from .page import (
     Page,
     SafeStop,
     SupporterProblem,
+    current_raid_ok,
     loading,
     supporter,
 )
@@ -192,6 +193,14 @@ class Controller:
                             and cfg.unclaimed_every > 0
                             and self.count % cfg.unclaimed_every == 0
                         )
+                    elif dynamic and self.recovered and not self.page.pending_entry:
+                        # A working Finder can legitimately run for many rounds
+                        # without a join. Do not reset on a reload alone.
+                        current = script.wait_list()
+                        if current.get("refresh") and script.target.only_filtered(
+                            current, cfg.game.tiered
+                        ):
+                            self.recovered = False
                 else:
                     run_session(
                         self.page,
@@ -222,10 +231,11 @@ class Controller:
                     raise Unsafe(
                         "还未确认 Finder 面板，请等待列表加载后重新开始"
                     ) from exc
+                reason = str(exc) if isinstance(exc, Stalled) else "页面响应超时"
                 if self.recovered:
-                    raise Unsafe("本次已恢复过一次，再次异常，已停止") from exc
+                    raise Unsafe(f"恢复后再次异常 · {reason}") from exc
                 self.recovered = True
-                self.emit(str(exc) if isinstance(exc, Stalled) else "页面响应超时")
+                self.emit(reason)
                 try:
                     if refused:
                         self.emit("选人页 · F5 刷新一次，不确认资源操作")
@@ -292,6 +302,9 @@ def work(kind, config, emit, stop, clock, inspect_image):
             if (jp or dynamic) and supporter(current):
                 image = page.frame()
                 log(f"参战页只读检查 · {dimensions(current, image)}")
+                if current_raid_ok(current):
+                    log("参战页 · 网页 OK 核对通过，沿用当前队伍 · 未点击")
+                    return
                 _, _, controls = inspect_entry(
                     current, image, lambda im: party_check(im, False), seofon=True
                 )

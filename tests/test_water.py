@@ -178,6 +178,7 @@ class WaterReference(unittest.TestCase):
             self.assertIn("Set A", water.party(fire.convert("RGB"))[1])
 
     @unittest.skipUnless(os.environ.get("LIST_IMAGE"), "private Finder image")
+    @refresh_patch("cdp_engine.battle.BattleRefresh", new=disabled_refresh)
     @patch("cdp_engine.session.full_turn")
     def test_full_finder_to_ready_cycle(self, common_full):
         with Image.open(os.environ["LIST_IMAGE"]) as image:
