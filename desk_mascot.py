@@ -45,37 +45,60 @@ def star_card(art):
     return Image.alpha_composite(art, warm)
 
 
-def halo_mask(size):
+def fit_sprite(sprite, size):
     width, height = size
-    glow = Image.new("L", size)
+    return ImageOps.contain(sprite, (max(1, round(width * .93)),
+                                    max(1, round(height * .73))),
+                            Image.Resampling.LANCZOS)
+
+
+def halo_mask(size, sprite):
+    width = min(size[0], 320)
+    height = round(size[1] * width / size[0])
+    glow = Image.new("L", (width, height))
     draw = ImageDraw.Draw(glow)
     draw.ellipse((width * .67, height * .31, width * .89, height * .54), fill=119)
     draw.ellipse((width * .79, height * .49, width * .89, height * .72), fill=79)
     draw.ellipse((width * .68, height * .318, width * .83, height * .47), fill=194)
-    return glow.filter(ImageFilter.GaussianBlur(width * .057)).point(
+    accent = glow.filter(ImageFilter.GaussianBlur(width * .057)).point(
         [round(value * .88) for value in range(256)])
+
+    body = fit_sprite(sprite, glow.size)
+    silhouette = Image.new("L", glow.size)
+    silhouette.paste(body.getchannel("A"), ((width - body.width) // 2,
+                                            (height - body.height) // 2))
+    spread = silhouette.filter(ImageFilter.GaussianBlur(width * .060))
+    soft_edge = silhouette.filter(ImageFilter.GaussianBlur(width * .029))
+    surround = ImageChops.add(
+        spread.point([round(value * .54) for value in range(256)]),
+        soft_edge.point([round(value * .23) for value in range(256)]))
+    return ImageChops.lighter(accent, surround).resize(size, Image.Resampling.BICUBIC)
 
 
 def rim_light(frame, color):
-    """Light the upper-right edge of the current animated silhouette."""
+    """Add soft reflected light to the horn, hair and upper wing."""
+    width, height = frame.size
     alpha = frame.getchannel("A")
-    offset = max(1, round(frame.width * .014))
+    offset = max(1, round(width * .021))
     inset = Image.new("L", frame.size)
     inset.paste(alpha, (-offset, offset))
     edge = ImageChops.subtract(alpha, inset)
-    direction = Image.new("L", (frame.width, 1))
-    direction.putdata([
-        round(255 * min(1, max(0, (x / frame.width - .44) / .31)))
-        for x in range(frame.width)
-    ])
-    edge = ImageChops.multiply(edge, direction.resize(frame.size))
-    fringe = edge.filter(ImageFilter.GaussianBlur(1.25)).point(
-        [round(value * .92) for value in range(256)])
-    result = Image.composite(Image.new("RGBA", frame.size, color), frame, fringe)
-    core = ImageChops.subtract(edge, edge.filter(ImageFilter.MinFilter(3)))
-    core = core.filter(ImageFilter.GaussianBlur(.48))
-    near_white = tuple(round(.27 * value + .73 * 255) for value in ImageColor.getrgb(color))
-    result = Image.composite(Image.new("RGBA", frame.size, near_white), result, core)
+
+    areas = Image.new("L", frame.size)
+    draw = ImageDraw.Draw(areas)
+    draw.ellipse((width * .62, height * .11, width * .86, height * .35), fill=189)
+    draw.ellipse((width * .79, height * .47, width * .97, height * .58), fill=115)
+    draw.ellipse((width * .82, height * .60, width * .99, height * .72), fill=103)
+    areas = areas.filter(ImageFilter.GaussianBlur(width * .025))
+
+    # Light the painted surfaces while preserving the dark ink and alpha edge.
+    painted = ImageOps.grayscale(frame).point(
+        [min(255, max(0, (value - 83) * 3)) for value in range(256)])
+    reflection = ImageChops.multiply(edge.filter(
+        ImageFilter.GaussianBlur(width * .008)), areas)
+    reflection = ImageChops.multiply(ImageChops.multiply(reflection, painted), alpha)
+    pearl = tuple(round(.23 * value + .77 * 255) for value in ImageColor.getrgb(color))
+    result = Image.composite(Image.new("RGBA", frame.size, pearl), frame, reflection)
     result.putalpha(alpha)
     return result
 
@@ -110,7 +133,7 @@ class MascotPanel(tk.Canvas):
         base = star_card(art)
         shadows = ImageOps.grayscale(base).point(
             [max(0, min(255, (150 - value) * 4)) for value in range(256)])
-        mask = ImageChops.multiply(halo_mask(base.size), shadows)
+        mask = ImageChops.multiply(halo_mask(base.size, self.sprite), shadows)
         self.cards = {status: halo_art(base, mask, color)
                       for status, (color, _) in HALO_COLORS.items()}
         self.status = "idle"
@@ -216,9 +239,7 @@ class MascotPanel(tk.Canvas):
             self.card_photo.paste(card)
             return
         if self.rig is None:
-            body = ImageOps.contain(self.sprite, (max(1, round(width * .93)),
-                                                 max(1, round(height * .73))),
-                                    Image.Resampling.LANCZOS)
+            body = fit_sprite(self.sprite, self.card_size)
             self.rig = MascotRig(body)
         blink = blink_amount(elapsed)
         blink_stage = round(blink * 8)
