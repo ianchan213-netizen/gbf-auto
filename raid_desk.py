@@ -147,7 +147,7 @@ def mmss(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
-APP_VERSION = "5.2.2"
+APP_VERSION = "5.2.3"
 MASCOT_LABELS = {"random": "隨機", "dragon": "防禦龍", "cat": "極其貓", "whale": "哦鯨鯨"}
 
 
@@ -191,7 +191,7 @@ class Desk(ConsoleViews):
         self.repeat = tk.BooleanVar(value=False)
         self.refresh = tk.BooleanVar(value=False)
         self.status = DisplayVar(value="就绪 · 尚未操作游戏")
-        self.timing = tk.StringVar(value="00:00")
+        self.timing = DisplayVar(value="00:00")
         self.label = DisplayVar(value="本地运行时长")
         self.auto_resume = tk.BooleanVar(value=True)
         self.auto_run = False
@@ -296,7 +296,9 @@ class Desk(ConsoleViews):
         mascot = self.mascot_preference
         if mascot == "random":
             mascot = choice(tuple(MASCOTS))
-        self.mascot_panel = MascotPanel(self.portrait, self.theme_mode, mascot=mascot)
+        self.mascot_motion = tk.BooleanVar(value=appearance.get("motion") is not False)
+        self.mascot_panel = MascotPanel(self.portrait, self.theme_mode, mascot=mascot,
+                                        animated=self.mascot_motion.get())
         self.mascot_panel.pack(fill="both", expand=True)
         self.mascot_panel.configure(cursor="hand2")
         self.mascot_panel.bind("<Button-1>", self.toggle_mascot_summary)
@@ -315,7 +317,11 @@ class Desk(ConsoleViews):
         picker = ttk.Frame(self.portrait, style="RaidCardBody.TFrame", padding=(7, 5))
         picker.pack(fill="x")
         ttk.Label(picker, text="看板娘", style="RaidCardBody.TLabel").pack(side="left", padx=(0, 8))
-        self.mascot_picker = ttk.Combobox(picker, state="readonly", width=11,
+        self.motion_toggle = ttk.Checkbutton(
+            picker, text="動畫", variable=self.mascot_motion, style="Panel.TCheckbutton",
+            command=self.toggle_mascot_motion)
+        self.motion_toggle.pack(side="right", padx=(8, 0))
+        self.mascot_picker = ttk.Combobox(picker, state="readonly", width=6,
                                          values=tuple(MASCOT_LABELS.values()))
         self.mascot_picker.set(MASCOT_LABELS[self.mascot_preference])
         self.mascot_picker.pack(side="left", fill="x", expand=True)
@@ -676,6 +682,14 @@ class Desk(ConsoleViews):
         except OSError as exc:
             self.status.set(f"外觀設定無法儲存 · {exc}")
 
+    def toggle_mascot_motion(self):
+        enabled = self.mascot_motion.get()
+        self.mascot_panel.set_animated(enabled)
+        try:
+            save_appearance(motion=enabled)
+        except OSError as exc:
+            self.status.set(f"外觀設定無法儲存 · {exc}")
+
     def toggle_mascot_summary(self, event=None):
         self.mascot_panel.blink_on_click()
         if self.mascot_summary.winfo_manager():
@@ -901,8 +915,10 @@ class Desk(ConsoleViews):
             "running" if self.thread else "stopped" if rt.finished_at else "idle"
         )
         self.mascot_panel.set_status(portrait_status)
-        self.phase_badge.configure(bg=C.DANGER_DARK if self.alert else C.SUCCESS,
-                                   fg=C.WHITE if self.alert else C.SUCCESS_TEXT)
+        colors = (C.DANGER_DARK, C.WHITE) if self.alert else (C.SUCCESS, C.SUCCESS_TEXT)
+        if colors != getattr(self, "_badge_colors", None):
+            self.phase_badge.configure(bg=colors[0], fg=colors[1])
+            self._badge_colors = colors
         if waiting and self.thread:
             self.wait_label.set(
                 "下次检查  " + mmss(max(0, math.ceil(waiting - time.monotonic())))

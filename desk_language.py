@@ -16,7 +16,10 @@ class DisplayVar(tk.StringVar):
         super().__init__(master=master, value=trad(value), name=name)
 
     def set(self, value):
-        super().set(trad(value))
+        # Writing an unchanged Tk variable still schedules a widget repaint.
+        text = trad(value)
+        if self.get() != text:
+            super().set(text)
 
 
 def localize_widgets(widget):
