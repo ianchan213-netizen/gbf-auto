@@ -977,11 +977,13 @@ class OneCycleTests(unittest.TestCase):
         with mock.patch.object(g, 'battle_state', return_value={
                 'url': 'https://game.granbluefantasy.jp/#raid/1',
                 'ready': True, 'turn': '1'}), \
-             mock.patch.object(g, 'click_sel', return_value=False) as click_sel, \
+             mock.patch.object(g, 'evaluate', return_value=None) as full_point, \
+             mock.patch.object(g.time, 'monotonic', side_effect=[0, 5]), \
+             mock.patch.object(g, 'check_stop'), \
              mock.patch.object(g, 'click_viewport') as click_vp, \
              mock.patch.object(g, 'log'):
             self.assertFalse(g.click_one_cycle_full())
-        click_sel.assert_called_once_with(g.CFG['full_attack_sel'], jit=0)
+        full_point.assert_called_once()
         click_vp.assert_not_called()
 
     def test_retreat_confirm_js_requires_a_real_withdraw_popup(self):
@@ -1030,7 +1032,7 @@ class OneCycleTests(unittest.TestCase):
             order.append('OK')
             return True
 
-        def full():
+        def full(expected_raid):
             order.append('FULL')
             return True
 
@@ -1102,7 +1104,7 @@ class OneCycleTests(unittest.TestCase):
                                  'OK', 'FULL', 'TURN2', 'RELOAD2', '撤退', '確認OK',
                                  'NEXT'])
         started_mocks['click_viewport'].assert_called_once_with(
-            10, 20, jit=2, label='retreat confirm OK')
+            10, 20, jit=0, label='retreat confirm OK', guard=mock.ANY)
         started_mocks['_click_retire_next_and_wait_result'].assert_called_once_with()
         self.assertEqual(reason, '單次流程完成：進場 → FULL AUTO → TURN 2 → 撤退 → Next')
 
@@ -1118,6 +1120,8 @@ class OneCycleTests(unittest.TestCase):
     def test_retire_next_clicks_once_and_waits_for_result_page(self):
         points = iter([None, {'x': 100, 'y': 200}])
         states = [
+            {'url': 'https://game.granbluefantasy.jp/#raid/1'},
+            {'url': 'https://game.granbluefantasy.jp/#raid/1'},
             {'url': 'https://game.granbluefantasy.jp/#raid/1'},
             {'url': 'https://game.granbluefantasy.jp/#raid/1'},
             {'url': 'https://game.granbluefantasy.jp/#result/empty/1'},
@@ -1436,7 +1440,7 @@ class OneCycleTests(unittest.TestCase):
         def fake_round(target):
             calls['rounds'] += 1
             if calls['rounds'] == 2:
-                return '單次流程中止：等不到戰鬥畫面'
+                return '單次流程未開始：等不到助戰頁'
             calls['done'] += 1
             return '單次流程完成：進場 → FULL AUTO → TURN 2 → 撤退'
 

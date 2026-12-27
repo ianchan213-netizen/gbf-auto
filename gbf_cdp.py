@@ -2482,7 +2482,7 @@ def click_one_cycle_supporter_ok(target=None):
     )
 
 
-def click_one_cycle_full():
+def click_one_cycle_full(expected_raid=None):
     """按 FULL 前重新確認戰鬥 URL、ready 與 turn，只點可互動的 .btn-auto，不用座標 fallback。"""
     check_stop()
     st = battle_state() or {}
@@ -2491,69 +2491,107 @@ def click_one_cycle_full():
         return False
     check_challenge(st)
     url = st.get('url') or ''
-    if '#raid' not in url or not st.get('ready') or turn_number(st) is None:
+    if expected_raid and url != expected_raid:
+        log('！單次流程：按 FULL 前戰鬥已切換，停止')
+        return False
+    if ('#raid' not in url or not st.get('ready') or turn_number(st) is None
+            or st.get('dialog') or st.get('result')):
         log('！單次流程：按 FULL 前戰鬥狀態已改變（%s）-> 停止' % url[:100])
         return False
+    if turn_number(st) >= 2:
+        log('單次流程：回合已推進，略過 FULL')
+        return True
     if st.get('full_active'):
         log('單次流程：FULL 已啟動，保持目前狀態')
         return True
-    if not click_sel(CFG['full_attack_sel'], jit=0):
-        log('！單次流程：找不到可點的 FULL 按鈕 -> 不點座標，停止')
-        return False
-    return True
+    selector = _js(POINT_JS, sel=CFG['full_attack_sel'])
+    deadline = time.monotonic() + 4
+    while True:
+        check_stop()
+        point = evaluate(selector)
+        if point:
+            def still_ready(x, y):
+                fresh = _battle_state_raw()
+                check_challenge(fresh)
+                return (fresh.get('url') == url and turn_number(fresh) == 1
+                        and fresh.get('ready') and not fresh.get('full_active')
+                        and not fresh.get('dialog') and not fresh.get('result')
+                        and (x, y) == (point['x'], point['y']) and evaluate(selector) == point)
+
+            if click_viewport(point['x'], point['y'], jit=0, label='FULL', guard=still_ready):
+                return True
+        if time.monotonic() >= deadline:
+            log('！單次流程：FULL 按鈕持續不可點，停止')
+            return False
+        sleep_i(0.25)
+        fresh = _battle_state_raw()
+        check_challenge(fresh)
+        if fresh.get('url') != url or fresh.get('dialog') or fresh.get('result'):
+            return False
+        if fresh.get('full_active') or (turn_number(fresh) or 0) >= 2:
+            return True
+
+
+class _CycleDialogWait:
+    """Allow the old screen to fade without treating its OK as battle input."""
+
+    def __init__(self):
+        self.since = None
+        self.dismissed = False
+
+    def wait(self, url, now, *, allow_processing):
+        if self.since is None:
+            self.since = now
+            log('單次流程：偵測到 OK，等待換頁完成並確認提示類型')
+        point = _processing_ok(url) if allow_processing else None
+        if point and not self.dismissed:
+            self.dismissed = click_viewport(
+                point['x'], point['y'], jit=0, label='turn processing OK',
+                guard=lambda x, y: (x, y) == (point['x'], point['y'])
+                and _processing_ok(url) == point)
+            if self.dismissed:
+                log('單次流程：已確認上一回合處理中，按一次 OK，等待恢復')
+        if now - self.since >= 5 and not point:
+            log('！單次流程：未能確認的彈窗持續 5 秒，停止並保留畫面')
+            return False
+        return True
 
 
 def _wait_one_cycle_battle(timeout=45.0, *, processing_raid=None):
-    """Wait for battle readiness; only a known same-raid timed reload may dismiss turn processing."""
+    """Wait for the same raid to settle. Never click an entry dialog."""
     deadline = time.time() + float(timeout)
-    started = time.time()
     interval = CFG['poll_min']
-    dismissed = False
-    unconfirmed_since = None
+    raid = processing_raid
+    dialogs = _CycleDialogWait()
     while True:
         check_stop()
         st = battle_state() or {}
         check_challenge(st)
         url = st.get('url') or ''
-        if processing_raid and (st.get('result') or (url and url != processing_raid)):
-            log('！單次流程：定時刷新後戰鬥頁面已變更 -> 停止')
+        if st.get('result') or (raid and url and url != raid):
+            log('！單次流程：等待戰鬥期間頁面已切換，停止')
             return None
         now = time.time()
-        if st.get('dialog') and '#raid' in url:
-            if processing_raid and url == processing_raid:
-                point = _processing_ok(url)
-                if not point:
-                    if unconfirmed_since is None:
-                        unconfirmed_since = now
-                    if now - unconfirmed_since >= 3 or now >= deadline:
-                        log('！單次流程：定時刷新後無法確認回合處理提示 -> 停止（不按 OK）')
-                        return None
-                else:
-                    unconfirmed_since = None
-                    if not dismissed:
-                        dismissed = click_viewport(
-                            point['x'], point['y'], jit=0, label='turn processing OK',
-                            guard=lambda x, y: (x, y) == (point['x'], point['y'])
-                            and _processing_ok(url) == point)
-                        if dismissed:
-                            log('單次流程：定時刷新後上一回合處理中，已按一次 OK，等待畫面恢復')
-            elif now - started > 0.8:
-                log('！單次流程：按 OK 後出現非預期彈窗，停止（不按 FULL／撤退）')
-                return None
-        elif not st.get('dialog'):
-            unconfirmed_since = None
-            if st.get('ready') and turn_number(st) is not None and (
-                    not processing_raid or url == processing_raid):
-                return st
+        if re.fullmatch(r'https://game[.]granbluefantasy[.]jp/#raid(?:_multi)?/[0-9]+/?', url):
+            raid = url
+            if st.get('dialog'):
+                if not dialogs.wait(url, now, allow_processing=bool(processing_raid)):
+                    return None
+            else:
+                if dialogs.since is not None:
+                    log('單次流程：換頁提示已消失，重新檢查戰鬥狀態')
+                    dialogs.since = None
+                if st.get('ready') and turn_number(st) is not None:
+                    return st
         if now >= deadline:
-            if processing_raid:
-                log('！單次流程：定時刷新後等待戰鬥畫面恢復逾時 -> 停止')
+            log('！單次流程：等待戰鬥逾時，回合=%s，FULL可見=%s，彈窗=%s'
+                % (st.get('turn'), st.get('ready'), st.get('dialog')))
             return None
         sleep_i(min(interval, max(0.05, deadline - now)))
         interval = min(interval * CFG['poll_growth'], CFG['poll_max'])
 
 
-def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
+def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None, battle_url=None):
     """按 FULL AUTO 後等到回合數 >= 2；提前結算、非預期彈窗或超時都回 False。"""
     if timeout is None:
         timeout = CFG['battle_turn_wait']
@@ -2565,13 +2603,26 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
     initial_attack_attempted = False
     refreshed_turn_one = False
     idle_since = None
-    battle_url = None
+    dialogs = _CycleDialogWait()
     log('單次流程：等待 TURN 2；FULL 未啟動時最多補按一次攻擊')
     while True:
         check_stop()
         st = battle_state() or {}
         check_challenge(st)
         url = st.get('url') or ''
+        now = time.time()
+        if not url or st.get('dialog'):
+            idle_since = None
+            if url and battle_url and url != battle_url:
+                return False
+            if now >= deadline:
+                log('！單次流程：等待戰鬥頁面或彈窗恢復逾時')
+                return False
+            if url and not dialogs.wait(url, now, allow_processing=url == battle_url):
+                return False
+            sleep_i(min(0.3, deadline - now))
+            continue
+        dialogs.since = None
         if battle_url is None:
             battle_url = url
         elif url != battle_url:
@@ -2581,9 +2632,6 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             log('！單次流程：TURN 2 前已離開戰鬥／出現結算（%s）-> 停止' % url[:100])
             return False
         t = turn_number(st)
-        if st.get('dialog') and time.time() - started > 0.8:
-            log('！單次流程：等 TURN 2 時出現非預期彈窗 -> 停止（不按任何 OK）')
-            return False
         if (t is not None and t >= 2 and not st.get('dialog')
                 and not (refresh_rule and refresh_rule.pending)):
             RT.stats(turn=str(t))
@@ -2598,7 +2646,7 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             if not fresh or fresh.get('url') != url:
                 return False
             if turn_number(fresh) == 1:
-                if not click_one_cycle_full():
+                if not click_one_cycle_full(url):
                     return False
                 refreshed_turn_one = True
                 log('單次流程：定時刷新後仍在 TURN 1，已確認或重送 FULL，等待回合推進')
@@ -2901,6 +2949,13 @@ def _click_retire_next_and_wait_result(timeout=20.0):
     point = None
     while True:
         check_stop()
+        progress = battle_state() or {}
+        check_challenge(progress)
+        current = progress.get('url') or ''
+        if '#result' in current:
+            return current
+        if current and url and current != url:
+            return None
         point = retire_next_point()
         if point:
             break
@@ -2999,7 +3054,6 @@ def run_one_cycle(url=None, loop=False):
     entry_failures = {
         '單次流程未開始：等不到助戰頁',
         '單次流程未開始：找不到 OK',
-        '單次流程中止：等不到戰鬥畫面',
     }
     while True:
         check_stop()
@@ -3062,6 +3116,7 @@ def _run_one_cycle_round(target):
         return '單次流程未開始：找不到 OK'
     st = _wait_one_cycle_battle(45.0)
     if not st:
+        KEEP_CHROME = True
         log('！單次流程：按 OK 後等不到 FULL 可用的戰鬥畫面 -> 停止（沒有按 FULL／撤退）')
         return '單次流程中止：等不到戰鬥畫面'
     refresh_rule = BattleRefresh()
@@ -3075,18 +3130,21 @@ def _run_one_cycle_round(target):
         if not st or (battle_url and st.get('url') != battle_url):
             return '單次流程中止：等不到戰鬥畫面'
     log('單次流程：戰鬥畫面 ready（TURN %s）-> 按 FULL AUTO，等 TURN 2' % st.get('turn'))
-    if not click_one_cycle_full():
+    battle_url = st.get('url')
+    if not click_one_cycle_full(battle_url):
         log('！單次流程：按 FULL 前確認失敗 -> 停止（沒有開選單／撤退）')
         return '單次流程中止：找不到 FULL 按鈕'
     delay = refresh_rule.full_started(turn_number(st))
     if delay is not None:
         log('全局規則 · FULL 後 %.1f 秒刷新一次' % delay)
-    if not _wait_one_cycle_turn2(refresh_rule=refresh_rule):
+    if not _wait_one_cycle_turn2(refresh_rule=refresh_rule, battle_url=st.get('url')):
         log('！單次流程：未到 TURN 2（提前結算／超時／非預期畫面）-> 不開選單撤退，停止')
         return '單次流程中止：未到 TURN 2'
     check_stop()
     log('單次流程：已到 TURN 2 -> reload 停 FULL AUTO')
     st = _reload_one_cycle_turn2(45.0)
+    if st and battle_url and st.get('url') != battle_url:
+        return '單次流程中止：戰鬥已變更，取消撤退'
     if not st:
         log('！單次流程：reload 後等不到可操作的 TURN >= 2 戰鬥畫面 -> 停止（不開 menu／不撤退）')
         return '單次流程中止：reload 後等不到 TURN 2 戰鬥畫面'
@@ -3100,8 +3158,10 @@ def _run_one_cycle_round(target):
     if state != 'confirm':
         log('！單次流程：等不到「撤退しますか」確認視窗 -> 不按 OK，停止')
         return '單次流程中止：等不到撤退確認視窗'
-    if not click_viewport(int(point['x']), int(point['y']), jit=2,
-                          label='retreat confirm OK'):
+    if not click_viewport(int(point['x']), int(point['y']), jit=0,
+                          label='retreat confirm OK',
+                          guard=lambda x, y: (x, y) == (point['x'], point['y'])
+                          and page_url() == battle_url and retreat_confirm_point() == point):
         log('！單次流程：撤退確認 OK 點不到 -> 停止')
         return '單次流程中止：撤退確認 OK 點不到'
     log('單次流程：已按下撤退確認彈窗的 OK（只按一次）')

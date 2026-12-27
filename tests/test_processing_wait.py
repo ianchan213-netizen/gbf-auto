@@ -194,6 +194,62 @@ class ProcessingTests(unittest.TestCase):
             self.assertIsNone(g._wait_one_cycle_battle(5))
         self.click.assert_not_called()
 
+    def test_entry_waits_out_late_fading_ok_without_clicking(self):
+        def frame():
+            if self.t < 1:
+                return dict(url=g.ONE_CYCLE_URL, dialog=True)
+            return dict(url=URL, ready=True, turn="1", dialog=self.t < 3)
+
+        with patch.object(g, "battle_state", side_effect=frame):
+            self.assertEqual(g._wait_one_cycle_battle(10)["url"], URL)
+        self.assertGreaterEqual(self.t, 3)
+        self.click.assert_not_called()
+
+    def test_entry_verification_interrupts_fade_wait(self):
+        with patch.object(g, "battle_state", side_effect=[
+                dict(url=URL, dialog=True), dict(url=URL, verification_form=True)]):
+            with self.assertRaises(g.CaptchaDetected):
+                g._wait_one_cycle_battle(10)
+        self.click.assert_not_called()
+
+    def test_processing_while_waiting_for_turn_two_clicks_only_once(self):
+        def frame():
+            return dict(url=URL, ready=True, turn="2", dialog=self.t < 2)
+        with patch.object(g, "battle_state", side_effect=frame):
+            self.assertTrue(g._wait_one_cycle_turn2(10, battle_url=URL))
+        self.click.assert_called_once()
+
+    def test_missing_probe_then_same_raid_continues(self):
+        with patch.object(g, "battle_state", side_effect=[
+                {}, dict(url=URL, ready=True, turn="2")]):
+            self.assertTrue(g._wait_one_cycle_turn2(10, battle_url=URL))
+
+    def test_changed_raid_during_entry_rejected(self):
+        with patch.object(g, "battle_state", side_effect=[
+                dict(url=URL, dialog=True), dict(url=URL+"4", ready=True, turn="1")]):
+            self.assertIsNone(g._wait_one_cycle_battle(10))
+        self.click.assert_not_called()
+
+    def test_full_waits_until_overlay_clears_then_checks_again_before_press(self):
+        first = dict(url=URL, turn="1", ready=True)
+        point = dict(x=10, y=20)
+        self.click.side_effect = lambda x, y, **kwargs: kwargs["guard"](x, y)
+        with patch.object(g, "_battle_state_raw", return_value=first), \
+             patch.object(g, "evaluate", side_effect=[None, point, point]):
+            self.assertTrue(g.click_one_cycle_full(URL))
+        self.click.assert_called_once()
+
+    def test_full_skips_when_turn_already_advanced(self):
+        with patch.object(g, "battle_state", return_value=dict(url=URL, turn="2", ready=True)):
+            self.assertTrue(g.click_one_cycle_full(URL))
+        self.click.assert_not_called()
+
+    def test_auto_result_while_waiting_for_next(self):
+        result = URL.replace("#raid/", "#result/")
+        with patch.object(g, "battle_state", side_effect=[dict(url=URL), dict(url=result)]):
+            self.assertEqual(g._click_retire_next_and_wait_result(), result)
+        self.click.assert_not_called()
+
     def test_timed_full_reload_still_stops_for_verification(self):
         with patch.object(g, "battle_state",
                 return_value=dict(url=URL, dialog=True, verification_form=True)):
