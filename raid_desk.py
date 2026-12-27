@@ -697,8 +697,9 @@ class Desk(ConsoleViews):
             self.report("已请求安全停止，处理完当前房间后停止")
 
     def stop_now(self):
-        if self.thread:
+        if self.thread and not self.stop.is_set():
             self.runtime.request_stop("now")
+            self.mascot_panel.play_stop_effect()
 
     def simulate_verification(self):
         if not self.thread or not self.runtime.running or self.runtime.stop_requested:

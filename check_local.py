@@ -27,6 +27,8 @@ def check_assets():
     assert "ok" in ref and ("fire" not in ref or len(ref["fire"]) == 11)
     for asset in ("ref_turn1.png", "uia.ps1", "raid_reader.ps1", "raids.json",
                   "assets/raid-mascot-dark.png", "assets/raid-mascot-star-card.png",
+                  "assets/raid-mascot-sprite.png", "assets/raid-mascot-starfield.png",
+                  "assets/raid-mascot-stop.png",
                   "cdp_engine/ref_turn1.png",
                   "cdp_engine/page.js", "cdp_engine/targets.js",
                   "cdp_engine/verification.json", "cdp_engine/verification_form.js"):
