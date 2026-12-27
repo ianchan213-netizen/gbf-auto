@@ -2496,25 +2496,51 @@ def click_one_cycle_full():
     return True
 
 
-def _wait_one_cycle_battle(timeout=45.0):
-    """按 OK 後等戰鬥可操作；任何非預期彈窗都直接中止，不代按 OK。"""
+def _wait_one_cycle_battle(timeout=45.0, *, processing_raid=None):
+    """Wait for battle readiness; only a known same-raid timed reload may dismiss turn processing."""
     deadline = time.time() + float(timeout)
     started = time.time()
     interval = CFG['poll_min']
+    dismissed = False
+    unconfirmed_since = None
     while True:
         check_stop()
         st = battle_state() or {}
         check_challenge(st)
-        if st.get('ready') and turn_number(st) is not None:
-            return st
-        # 剛按完サポーター OK 時，舊畫面的 OK 可能還在淡出；只把「已在戰鬥 URL
-        # 又跳出彈窗」視為非預期彈窗，避免把正常過場當成錯誤，也不代按任何 OK。
-        if st.get('dialog') and '#raid' in (st.get('url') or '') \
-                and time.time() - started > 0.8:
-            log('！單次流程：按 OK 後出現非預期彈窗，停止（不按 FULL／撤退）')
+        url = st.get('url') or ''
+        if processing_raid and (st.get('result') or (url and url != processing_raid)):
+            log('！單次流程：定時刷新後戰鬥頁面已變更 -> 停止')
             return None
         now = time.time()
+        if st.get('dialog') and '#raid' in url:
+            if processing_raid and url == processing_raid:
+                point = _processing_ok(url)
+                if not point:
+                    if unconfirmed_since is None:
+                        unconfirmed_since = now
+                    if now - unconfirmed_since >= 3 or now >= deadline:
+                        log('！單次流程：定時刷新後無法確認回合處理提示 -> 停止（不按 OK）')
+                        return None
+                else:
+                    unconfirmed_since = None
+                    if not dismissed:
+                        dismissed = click_viewport(
+                            point['x'], point['y'], jit=0, label='turn processing OK',
+                            guard=lambda x, y: (x, y) == (point['x'], point['y'])
+                            and _processing_ok(url) == point)
+                        if dismissed:
+                            log('單次流程：定時刷新後上一回合處理中，已按一次 OK，等待畫面恢復')
+            elif now - started > 0.8:
+                log('！單次流程：按 OK 後出現非預期彈窗，停止（不按 FULL／撤退）')
+                return None
+        elif not st.get('dialog'):
+            unconfirmed_since = None
+            if st.get('ready') and turn_number(st) is not None and (
+                    not processing_raid or url == processing_raid):
+                return st
         if now >= deadline:
+            if processing_raid:
+                log('！單次流程：定時刷新後等待戰鬥畫面恢復逾時 -> 停止')
             return None
         sleep_i(min(interval, max(0.05, deadline - now)))
         interval = min(interval * CFG['poll_growth'], CFG['poll_max'])
@@ -2561,7 +2587,7 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             reload('全局規則 · TURN 1 FULL 後 10–15 秒刷新一次')
             if before is not None and not wait_new_document(before, 20.0):
                 return False
-            fresh = _wait_one_cycle_battle(45.0)
+            fresh = _wait_one_cycle_battle(45.0, processing_raid=url)
             if not fresh or fresh.get('url') != url:
                 return False
             if turn_number(fresh) == 1 and not click_one_cycle_full():
