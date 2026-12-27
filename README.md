@@ -2,13 +2,13 @@
 
 Windows 上的 GBF 輔助控制台，提供 Raid Desk 桌面介面及命令列入口。自動操作可能消耗遊戲資源並導致帳號受限，使用前請閱讀下方風險說明。
 
+[下載最新版 Windows x64 ZIP](https://github.com/ianchan213-netizen/gbf-auto/releases/latest)
+
 ## 介面預覽
 
-### Raid Desk 桌面版
+![Raid Desk Windows 桌面版的深色控制頁，右側為龍娘與星圖](assets/raid-desk-preview.jpg)
 
-![運行規則分頁示意圖](assets/raid-desk-preview.svg)
-
-上圖為介面示意，實際內容取決於執行模式和已確認的目標。「運行規則」顯示本次選房條件、休息與停止選項，執行時可按「模擬驗證碼並停止」測試本機提醒。
+上圖是 Windows 發行版的實際控制頁。右側龍娘會眨眼，翅膀和握槍的手會微動，背後的星圖會慢轉，光暈隨閒置、執行中和停止切換。點「立即停止」或按 F8 時，工具會立即送出停止要求，右側同時播放短暫的 B 版持槍特效。
 
 ## 安全與風險
 
@@ -23,8 +23,8 @@ Windows 上的 GBF 輔助控制台，提供 Raid Desk 桌面介面及命令列�
 
 ## 快速開始
 
-1. 準備 Windows 10/11 x64、Google Chrome、Windows PowerShell 5.1。原始碼版另需 Python 3.12 x64，包含 Tk。
-2. 執行 `GBF.bat` 開啟 Raid Desk。首次執行會準備虛擬環境及所需依賴。
+1. 準備 Windows 10/11 x64、Google Chrome、Windows PowerShell 5.1。
+2. 從 [GitHub Releases](https://github.com/ianchan213-netizen/gbf-auto/releases/latest) 下載 Windows x64 ZIP，解壓整個資料夾後開啟 `RaidDesk.exe`。角色與特效素材、Python 執行環境都已打包。如果使用原始碼版，請安裝包含 Tk 的 Python 3.12 x64，並執行 `GBF.bat` 準備依賴及啟動。
 3. 選擇「打開專用 Chrome」，自行登入並在遊戲中選好救援列表。
 4. 先使用「唯讀檢查」確認目標與條件。確認風險與場數上限後，再決定是否開始。
 5. 執行時可查看「狀態」「運行規則」與「日誌」。需要中止時按 F8，並檢查遊戲是否仍在自動戰鬥。
