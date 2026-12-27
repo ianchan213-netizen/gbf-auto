@@ -124,15 +124,15 @@ class MascotRig:
         arm = max(grip, shaft)
         return sx, sy, left, right, arm
 
-    def render(self, elapsed, blink=None):
+    def render(self, elapsed, blink=None, *, art=None):
         blink = blink_amount(elapsed) if blink is None else blink
-        base = self.render_mesh(elapsed)
+        base = self.render_mesh(elapsed, art=art)
         stage = round(blink * 8)
         if stage:
             base.alpha_composite(self.eyelid_overlay(stage))
         return base
 
-    def render_mesh(self, elapsed):
+    def render_mesh(self, elapsed, *, art=None):
         left_wave = sin(2 * pi * elapsed / 3.8 + .15)
         right_wave = sin(2 * pi * elapsed / 4.3 + .92)
         grip_wave = sin(2 * pi * elapsed / 5.8 + .36)
@@ -149,5 +149,6 @@ class MascotRig:
             (rect, points[i] + points[i + stride] + points[i + stride + 1] + points[i + 1])
             for rect, i in cells
         ]
-        return self.art.transform(self.art.size, Image.Transform.MESH, mesh,
-                                  resample=Image.Resampling.BICUBIC)
+        source = self.art if art is None else art
+        return source.transform(source.size, Image.Transform.MESH, mesh,
+                                resample=Image.Resampling.BICUBIC)

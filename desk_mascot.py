@@ -6,33 +6,78 @@ import tkinter as tk
 
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageOps, ImageTk
 
-from mascot_motion import MascotRig
+from mascot_motion import MascotRig, blink_amount
 
 
 HALO_COLORS = {
-    "idle": ("#945be4", "#a994ed"),
+    "idle": ("#945be4", "#bc8afa"),
     "running": ("#19c7ff", "#82e7ff"),
     "stopped": ("#e24587", "#ff9bbf"),
 }
 
+# The painted arcs are elliptical and slightly off-center. These are their
+# horizontal centers, apexes and radii in the 887 x 1774 source artwork.
+STAR_TRACKS = (
+    (450, 61, 418, 491, 1, (.05, .54)),
+    (446, 166, 297, 314, 1, (.24, .72)),
+    (452, 232, 248, 261, 1, (.12, .80)),
+    (448, 295, 184, 190, 1, (.38,)),
+    (456, 1681, 415, 413, -1, (.17, .65)),
+    (446, 1556, 233, 184, -1, (.31, .83)),
+)
 
-def halo_mask(art):
-    """Color the shadowed sky while preserving the luminous stars and frame."""
+
+def star_card(art):
+    """Add a fixed warm bloom and arc to the painted star chart."""
     width, height = art.size
-    glow = Image.new("L", art.size)
-    draw = ImageDraw.Draw(glow)
-    draw.ellipse((width * .06, height * .08, width * .94, height * .39), fill=81)
-    draw.ellipse((width * .05, height * .64, width * .95, height * .94), fill=91)
-    draw.ellipse((width * .04, height * .28, width * .96, height * .73), fill=51)
-    glow = glow.filter(ImageFilter.GaussianBlur(width * .116))
+    luminance = ImageOps.grayscale(art)
+    shadows = luminance.point([max(0, 255 - 2 * value) for value in range(256)])
+    gold = Image.new("L", art.size)
+    draw = ImageDraw.Draw(gold)
+    draw.ellipse((width * .44, height * .105, width * .56, height * .158), fill=154)
+    arc = (width * .15, height * .25, width * .85, height * .62)
+    draw.arc(arc, 199, 341, fill=145, width=max(1, round(width * .012)))
+    warm = Image.new("RGBA", art.size, "#efad55")
+    warm.putalpha(gold.filter(ImageFilter.GaussianBlur(width * .024)))
+    ImageDraw.Draw(warm).arc(arc, 199, 341, fill=(239, 192, 115, 180),
+                            width=max(1, round(width * .003)))
+    warm.putalpha(ImageChops.multiply(warm.getchannel("A"), shadows))
+    return Image.alpha_composite(art, warm)
 
-    sky = Image.new("L", art.size)
-    ImageDraw.Draw(sky).rounded_rectangle(
-        (width * .055, height * .035, width * .945, height * .965),
-        radius=width * .07, fill=255)
-    sky = sky.filter(ImageFilter.GaussianBlur(width * .013))
-    shadows = ImageOps.grayscale(art).point([max(0, min(255, round((116 - v) * 4))) for v in range(256)])
-    return ImageChops.multiply(ImageChops.multiply(glow, sky), shadows)
+
+def halo_mask(size):
+    width, height = size
+    glow = Image.new("L", size)
+    draw = ImageDraw.Draw(glow)
+    draw.ellipse((width * .67, height * .31, width * .89, height * .54), fill=119)
+    draw.ellipse((width * .79, height * .49, width * .89, height * .72), fill=79)
+    draw.ellipse((width * .68, height * .318, width * .83, height * .47), fill=194)
+    return glow.filter(ImageFilter.GaussianBlur(width * .057)).point(
+        [round(value * .88) for value in range(256)])
+
+
+def rim_light(frame, color):
+    """Light the upper-right edge of the current animated silhouette."""
+    alpha = frame.getchannel("A")
+    offset = max(1, round(frame.width * .014))
+    inset = Image.new("L", frame.size)
+    inset.paste(alpha, (-offset, offset))
+    edge = ImageChops.subtract(alpha, inset)
+    direction = Image.new("L", (frame.width, 1))
+    direction.putdata([
+        round(255 * min(1, max(0, (x / frame.width - .44) / .31)))
+        for x in range(frame.width)
+    ])
+    edge = ImageChops.multiply(edge, direction.resize(frame.size))
+    fringe = edge.filter(ImageFilter.GaussianBlur(1.25)).point(
+        [round(value * .92) for value in range(256)])
+    result = Image.composite(Image.new("RGBA", frame.size, color), frame, fringe)
+    core = ImageChops.subtract(edge, edge.filter(ImageFilter.MinFilter(3)))
+    core = core.filter(ImageFilter.GaussianBlur(.48))
+    near_white = tuple(round(.27 * value + .73 * 255) for value in ImageColor.getrgb(color))
+    result = Image.composite(Image.new("RGBA", frame.size, near_white), result, core)
+    result.putalpha(alpha)
+    return result
 
 
 def halo_art(art, mask, color):
@@ -44,8 +89,10 @@ def halo_art(art, mask, color):
 class MascotPanel(tk.Canvas):
     WIDTH = 282
     FRAME_MS = 50
+    MESH_INTERVAL = .05
     STOP_POSE_SECONDS = 1.65
     FLASH_SECONDS = .28
+    STAR_TRAVEL_SECONDS = 88
 
     def __init__(self, parent, mode):
         super().__init__(parent, width=self.WIDTH, height=220, highlightthickness=0)
@@ -60,14 +107,21 @@ class MascotPanel(tk.Canvas):
         self.stop_sprite = stop_sprite.crop(stop_bounds) if stop_bounds else stop_sprite
         bounds = sprite.getchannel("A").point(lambda alpha: 255 if alpha > 8 else 0).getbbox()
         self.sprite = sprite.crop(bounds) if bounds else sprite
-        mask = halo_mask(art)
-        self.cards = {status: halo_art(art, mask, color)
+        base = star_card(art)
+        shadows = ImageOps.grayscale(base).point(
+            [max(0, min(255, (150 - value) * 4)) for value in range(256)])
+        mask = ImageChops.multiply(halo_mask(base.size), shadows)
+        self.cards = {status: halo_art(base, mask, color)
                       for status, (color, _) in HALO_COLORS.items()}
         self.status = "idle"
         self.size = None
-        self.photos = {}
+        self.fitted_cards = {}
+        self.card_photo = None
         self.rig = None
-        self.character_photo = None
+        self.lit_sprites = {}
+        self.last_sprite_frame = float("-inf")
+        self.last_blink_stage = 0
+        self.character_frame = None
         self.stop_photo = None
         self.stop_started = None
         self.card_size = None
@@ -75,15 +129,10 @@ class MascotPanel(tk.Canvas):
         self.motion_origin = monotonic()
         self.border = self.create_rectangle(0, 0, 0, 0, width=2)
         self.picture = self.create_image(0, 0)
-        self.dials = []
-        for _ in range(3):
-            ring = self.create_oval(0, 0, 0, 0)
-            arc = self.create_arc(0, 0, 0, 0, style="arc", extent=65)
-            ticks = [self.create_line(0, 0, 0, 0) for _ in range(8)]
-            hands = [self.create_line(0, 0, 0, 0) for _ in range(2)]
-            point = self.create_oval(0, 0, 0, 0, outline="")
-            self.dials.append((ring, arc, ticks, hands, point))
-        self.character = self.create_image(0, 0)
+        self.track_stars = [
+            (track[:-1], phase)
+            for track in STAR_TRACKS for phase in track[-1]
+        ]
         self.gunner = self.create_image(0, 0, state="hidden")
         self.muzzle_flash = self.create_polygon(0, 0, state="hidden")
         self.flash_core = self.create_polygon(0, 0, state="hidden")
@@ -100,6 +149,7 @@ class MascotPanel(tk.Canvas):
         if status != self.status:
             self.status = status
             self.update_card()
+            self.last_sprite_frame = float("-inf")
 
     def play_stop_effect(self):
         self.stop_started = monotonic() - self.motion_origin
@@ -107,15 +157,17 @@ class MascotPanel(tk.Canvas):
     def update_card(self):
         if self.size is None:
             return
-        if self.status not in self.photos:
+        if self.status not in self.fitted_cards:
             fitted = ImageOps.contain(self.cards[self.status], self.size, Image.Resampling.LANCZOS)
-            self.photos[self.status] = ImageTk.PhotoImage(fitted, master=self)
-        photo = self.photos[self.status]
-        self.card_size = (photo.width(), photo.height())
-        self.itemconfigure(self.picture, image=photo)
+            self.fitted_cards[self.status] = fitted.convert("RGB")
+        card = self.fitted_cards[self.status]
+        self.card_size = card.size
+        if self.card_photo is None:
+            self.card_photo = ImageTk.PhotoImage(card, master=self)
+            self.itemconfigure(self.picture, image=self.card_photo)
         self.itemconfigure(self.border, outline=HALO_COLORS[self.status][1])
         x, y = self.winfo_width() / 2, self.winfo_height() / 2
-        rx, ry = photo.width() / 2 + 3, photo.height() / 2 + 3
+        rx, ry = card.width / 2 + 3, card.height / 2 + 3
         self.coords(self.border, x-rx, y-ry, x+rx, y+ry)
         self.coords(self.picture, x, y)
 
@@ -126,9 +178,11 @@ class MascotPanel(tk.Canvas):
         size = (event.width - 12, event.height - 12)
         if size != self.size:
             self.size = size
-            self.photos.clear()
+            self.fitted_cards.clear()
+            self.card_photo = None
             self.rig = None
-            self.character_photo = None
+            self.lit_sprites.clear()
+            self.character_frame = None
             self.stop_photo = None
         self.update_card()
         self.show_motion(monotonic() - self.motion_origin)
@@ -156,23 +210,34 @@ class MascotPanel(tk.Canvas):
             return
         width, height = self.card_size
         x, y = self.coords(self.picture)
-        self.draw_dials(elapsed, x, y, width, height)
+        card = self.fitted_cards[self.status].copy()
+        self.draw_stars(card, elapsed)
         if self.show_stop_effect(elapsed, x, y, width, height):
+            self.card_photo.paste(card)
             return
         if self.rig is None:
             body = ImageOps.contain(self.sprite, (max(1, round(width * .93)),
                                                  max(1, round(height * .73))),
                                     Image.Resampling.LANCZOS)
             self.rig = MascotRig(body)
-        frame = self.rig.render(elapsed)
-        if self.character_photo is None:
-            self.character_photo = ImageTk.PhotoImage(frame, master=self)
-            self.itemconfigure(self.character, image=self.character_photo)
-        else:
-            self.character_photo.paste(frame)
+        blink = blink_amount(elapsed)
+        blink_stage = round(blink * 8)
+        if (self.character_frame is None or blink_stage != self.last_blink_stage
+                or elapsed - self.last_sprite_frame >= self.MESH_INTERVAL - .005):
+            if self.status not in self.lit_sprites:
+                self.lit_sprites[self.status] = rim_light(
+                    self.rig.art, HALO_COLORS[self.status][0])
+            self.character_frame = self.rig.render(
+                elapsed, blink, art=self.lit_sprites[self.status])
+            self.last_sprite_frame = elapsed
+            self.last_blink_stage = blink_stage
         breath = sin(2 * pi * elapsed / 5.8)
-        self.coords(self.character, x + width * .002 * sin(elapsed * .49),
-                    y - height * .004 * breath)
+        frame = self.character_frame
+        left = round((width - frame.width) / 2 + width * .002 * sin(elapsed * .49))
+        top = round((height - frame.height) / 2 - height * .004 * breath)
+        # Tk uploads opaque RGB much faster than a changing transparent sprite.
+        card.paste(frame, (left, top), frame)
+        self.card_photo.paste(card)
 
     def show_stop_effect(self, elapsed, x, y, width, height):
         age = elapsed - self.stop_started if self.stop_started is not None else float("inf")
@@ -182,7 +247,6 @@ class MascotPanel(tk.Canvas):
                 self.itemconfigure(self.gunner, state="hidden")
                 self.itemconfigure(self.muzzle_flash, state="hidden")
                 self.itemconfigure(self.flash_core, state="hidden")
-                self.itemconfigure(self.character, state="normal")
             return False
 
         if self.stop_photo is None:
@@ -193,7 +257,6 @@ class MascotPanel(tk.Canvas):
         cx = x + width * (.03 + .026 * recoil)
         cy = y + height * (.061 - .015 * recoil)
         self.coords(self.gunner, cx, cy)
-        self.itemconfigure(self.character, state="hidden")
         self.itemconfigure(self.gunner, image=self.stop_photo, state="normal")
 
         if age >= self.FLASH_SECONDS:
@@ -221,39 +284,23 @@ class MascotPanel(tk.Canvas):
         self.itemconfigure(self.flash_core, fill="#fff0ff", state="normal" if strength > .47 else "hidden")
         return True
 
-    def draw_dials(self, elapsed, x, y, width, height):
-        accent = ImageColor.getrgb(HALO_COLORS[self.status][1])
-        sky = (13, 18, 44)
-
-        def tone(strength):
-            return "#%02x%02x%02x" % tuple(round(a + (b - a) * strength)
-                                          for a, b in zip(sky, accent))
-
-        layouts = ((-.24, -.34, .139, 50), (.17, -.285, .097, -37), (.05, .355, .133, 56))
-        for (ring, arc, ticks, hands, point), (offset_x, offset_y, scale, period) in zip(
-                self.dials, layouts):
-            cx, cy = x + width * offset_x, y + height * offset_y
-            radius = width * scale
-            phase = 2 * pi * elapsed / period
-            bounds = (cx-radius, cy-radius, cx+radius, cy+radius)
-            self.coords(ring, *bounds)
-            self.coords(arc, *bounds)
-            self.itemconfigure(ring, outline=tone(.28))
-            self.itemconfigure(arc, outline=tone(.65), start=-phase * 180 / pi)
-
-            for index, tick in enumerate(ticks):
-                angle = phase + index * pi / 4
-                dx, dy = radius * cos(angle), radius * sin(angle)
-                inner = .82 if index % 2 == 0 else .90
-                self.coords(tick, cx + inner * dx, cy + inner * dy, cx + dx, cy + dy)
-                self.itemconfigure(tick, fill=tone(.51))
-
-            for hand, angle, length in zip(hands, (phase * 1.3, -.85 + phase * .43), (.69, .44)):
-                self.coords(hand, cx, cy, cx + radius * length * cos(angle),
-                            cy + radius * length * sin(angle))
-                self.itemconfigure(hand, fill=tone(.55))
-
-            orbit = phase + .65
-            px, py = cx + radius * cos(orbit), cy + radius * sin(orbit)
-            self.coords(point, px - 1.5, py - 1.5, px + 1.5, py + 1.5)
-            self.itemconfigure(point, fill=tone(.88))
+    def draw_stars(self, card, elapsed):
+        width, height = card.size
+        draw = ImageDraw.Draw(card)
+        travel = elapsed / self.STAR_TRAVEL_SECONDS
+        size = max(1, width * .0055)
+        for track, phase in self.track_stars:
+            center, apex, radius_x, radius_y, direction = track
+            progress = (travel + phase) % 1
+            angle = 2.3 * (progress - .5)
+            art_x = center + direction * radius_x * sin(angle)
+            art_y = apex + direction * radius_y * (1 - cos(angle))
+            px = width * art_x / 887
+            py = height * art_y / 1774
+            # Fade at each end so a star can reenter without jumping across the card.
+            brightness = min(1, progress * 13, (1 - progress) * 13)
+            tip = size * (.5 + .5 * brightness)
+            tint = tuple(round(dark + (light - dark) * brightness)
+                         for dark, light in zip((13, 17, 42), (255, 223, 156)))
+            draw.polygon(((px, py - tip), (px + tip * .7, py),
+                          (px, py + tip), (px - tip * .7, py)), fill=tint)

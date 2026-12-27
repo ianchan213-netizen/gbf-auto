@@ -120,7 +120,7 @@ class RecentActions(ttk.Frame):
     def __init__(self, parent):
         super().__init__(parent, style="RaidActivity.TFrame", padding=(4, 3))
         self.rows = deque(maxlen=self.ROWS)
-        self.font = tkfont.Font(root=self, family=FONT_FAMILY, size=10)
+        self.font = tkfont.Font(root=self, family=FONT_FAMILY, size=11)
         self.line_height = self.font.metrics("linespace") + 5
         self.time_end = self.font.measure("00:00:00") + 20
         self.icon_end = self.time_end + 32
@@ -460,3 +460,6 @@ class ConsoleViews:
             tk.Label(
                 box, text=desc, wraplength=560, justify="left", fg=C.INK, bg=C.SURFACE
             ).pack(anchor="w")
+        tk.Label(parent, text="介面字型  MiSans TC © 小米",
+                 bg=C.BG, fg=C.MUTED, font=(FONT_FAMILY, 10)).pack(
+                     anchor="w", padx=16, pady=(10, 4))

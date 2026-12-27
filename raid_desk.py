@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from desk_theme import Palette as C, FONT_FAMILY
 from desk_theme import (apply_theme, set_palette, load_mode, save_mode,
-                        recolor_widgets, set_titlebar_mode, control_icon, stop_keycap)
+                        recolor_widgets, set_titlebar_mode, control_icon, stop_keycap,
+                        configure_ui_fonts, load_ui_fonts)
 from desk_language import DisplayVar, trad, localize_widgets
 import argparse
 import ctypes
@@ -204,7 +205,7 @@ class Desk(ConsoleViews):
         self.alert = False
         self.defaults = self.values()
         font = (FONT_FAMILY, 11)
-        root.option_add("*Font", font)
+        configure_ui_fonts(root)
         style = ttk.Style()
         apply_theme(style, font)
         root.after_idle(lambda: set_titlebar_mode(root, self.theme_mode))
@@ -212,9 +213,9 @@ class Desk(ConsoleViews):
         header.pack(fill="x")
         title_group = tk.Frame(header, bg=C.HEADER)
         title_group.grid(row=0, column=0, sticky="w")
-        tk.Label(title_group, text="Raid Desk", font=("Georgia", 23, "bold"),
+        tk.Label(title_group, text="Raid Desk", font=(FONT_FAMILY, 23, "bold"),
                  bg=C.HEADER, fg=C.HEADER_TEXT).pack(side="left")
-        tk.Label(title_group, text=f"v{APP_VERSION}", font=(FONT_FAMILY, 9, "bold"),
+        tk.Label(title_group, text=f"v{APP_VERSION}", font=(FONT_FAMILY, 10, "bold"),
                  bg=C.HOVER, fg=C.HEADER_TEXT, padx=7, pady=2).pack(side="left", padx=(9, 0))
         self.theme_button = ttk.Button(title_group, text="亮色模式" if self.theme_mode == "dark" else "暗色模式",
                                        style="Quiet.TButton", command=self.toggle_theme)
@@ -243,7 +244,7 @@ class Desk(ConsoleViews):
             textvariable=self.timing,
             bg=C.HEADER,
             fg=C.HEADER_MUTED,
-            font=("Consolas", 16, "bold"),
+            font=(FONT_FAMILY, 16, "bold"),
         )
         timer_label = tk.Label(header, textvariable=self.label, bg=C.HEADER, fg=C.HEADER_MUTED)
         self.controls = []
@@ -569,7 +570,7 @@ class Desk(ConsoleViews):
         summary, recent = card("最近動作", "list", stacked=True)
         summary.pack(fill="both", expand=True, padx=12, pady=(0, 4))
         ttk.Label(summary, textvariable=self.wait_label, style="RaidCardBody.TLabel",
-                  font=(FONT_FAMILY, 9)).grid(row=0, column=1, sticky="e", padx=5)
+                  font=(FONT_FAMILY, 10)).grid(row=0, column=1, sticky="e", padx=5)
         self.recent_actions = RecentActions(recent)
         self.recent_actions.pack(fill="both", expand=True)
         self.switch_mode()
@@ -580,7 +581,7 @@ class Desk(ConsoleViews):
             text="外部自动操作可能导致账号受限。计时仅统计本工具，不代表服务器在线时间。",
             fg=C.MUTED,
             bg=C.BG,
-            font=(FONT_FAMILY, 9),
+            font=(FONT_FAMILY, 10),
             wraplength=565,
         ).pack(side="bottom", pady=(1, 7))
         self.banner.pack(side="bottom", fill="x", padx=19, pady=(2, 1))
@@ -1165,6 +1166,7 @@ def main():
     dpi_aware()
     import tkinter as tk
 
+    load_ui_fonts()
     root = tk.Tk()
     Desk(root)
     root.mainloop()

@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import tkinter as tk
+from tkinter import font as tkfont
 
 import numpy
 import PIL
@@ -13,6 +14,7 @@ import tesserocr
 from run_history import RunHistory
 from raid_vision import ROOT, load_profiles, references
 from windows_local import uia_args
+from desk_theme import FONT_FAMILY, load_ui_fonts
 
 
 def check_ocr():
@@ -84,9 +86,15 @@ def main(emit=print):
         if result.returncode:
             detail = result.stderr.decode("oem", errors="replace").strip()
             raise RuntimeError(f"PowerShell check failed ({result.returncode}): {detail}")
+        if not load_ui_fonts():
+            raise RuntimeError("The embedded MiSans TC fonts could not be loaded")
         app = tk.Tk()
         app.withdraw()
         desk = raid_desk.Desk(app)
+        for weight in ("normal", "bold"):
+            face = tkfont.Font(root=app, family=FONT_FAMILY, size=11, weight=weight)
+            if face.actual("family") != FONT_FAMILY or face.actual("weight") != weight:
+                raise RuntimeError("Tk could not select the embedded MiSans TC font")
         for backend, cls in (
             ("desktop", raid_desk.Foreground),
             ("cdp", raid_desk.finder_panel.Current),
@@ -99,7 +107,7 @@ def main(emit=print):
             desk.lock(False)
             assert bool(desk.cdp_form.winfo_manager()) == (backend == "cdp")
         desk.close()
-        emit("Tk GUI initialization and PowerShell syntax OK")
+        emit("Tk GUI initialization, embedded MiSans TC and PowerShell syntax OK")
     else:
         emit("Skipped Windows GUI and PowerShell on this platform")
 

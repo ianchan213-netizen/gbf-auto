@@ -1,5 +1,10 @@
 """Shared colors and widget styles for Raid Desk."""
 
+import ctypes
+from functools import lru_cache
+from pathlib import Path
+import sys
+
 
 class Palette:
     BG = "#e8edf3"
@@ -134,7 +139,35 @@ def set_titlebar_mode(root, mode):
         pass
 
 
-FONT_FAMILY = "Microsoft JhengHei UI"
+FONT_FAMILY = "MiSans TC"
+FONT_DIR = Path(__file__).with_name("assets") / "fonts"
+FONT_REGULAR = FONT_DIR / "MisansTC-Regular.ttf"
+FONT_BOLD = FONT_DIR / "MisansTC-Bold.ttf"
+
+
+@lru_cache(maxsize=1)
+def load_ui_fonts():
+    """Register the embedded MiSans TC faces for this Windows process."""
+    if sys.platform != "win32":
+        return False
+    add_font = ctypes.windll.gdi32.AddFontResourceExW
+    add_font.argtypes = (ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_void_p)
+    add_font.restype = ctypes.c_int
+    private = 0x10  # FR_PRIVATE
+    regular = add_font(str(FONT_REGULAR), private, None)
+    bold = add_font(str(FONT_BOLD), private, None)
+    return bool(regular and bold)
+
+
+def configure_ui_fonts(root):
+    from tkinter import font as tkfont
+
+    load_ui_fonts()
+    for name in tkfont.names(root):
+        if name.startswith("Tk"):
+            tkfont.nametofont(name, root=root).configure(family=FONT_FAMILY)
+    root.option_add("*Font", (FONT_FAMILY, 11))
+    root.option_add("*TCombobox*Listbox.font", (FONT_FAMILY, 11))
 
 
 def beveled_elements(style, buttons):
@@ -425,10 +458,11 @@ def control_icon(widget, name, role="Quiet"):
 
 
 def stop_keycap(root):
-    from PIL import Image, ImageDraw, ImageTk
+    from PIL import Image, ImageDraw, ImageFont, ImageTk
 
     image = Image.new("RGBA", (30, 20))
     draw = ImageDraw.Draw(image)
     draw.rounded_rectangle((1, 1, 28, 18), radius=4, outline="#ffccd6", width=1)
-    draw.text((15, 10), "F8", fill="#ffffff", anchor="mm")
+    font = ImageFont.truetype(str(FONT_BOLD), 12) if FONT_BOLD.is_file() else None
+    draw.text((15, 10), "F8", fill="#ffffff", anchor="mm", font=font)
     return ImageTk.PhotoImage(image, master=root)
