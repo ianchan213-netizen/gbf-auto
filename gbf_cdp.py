@@ -2673,6 +2673,14 @@ def _reload_one_cycle_turn2(timeout=45.0):
     return st
 
 
+def _click_retreat_menu_button(point):
+    return click_viewport(
+        int(point['x']), int(point['y']), jit=0, label='menu:撤退',
+        guard=lambda x, y: (x, y) == (point['x'], point['y'])
+        and retreat_menu_point() == point,
+    )
+
+
 def _open_raid_menu_and_click_retreat(timeout=30.0):
     """打開右上角戰鬥 menu 並點擊撤退。
 
@@ -2687,14 +2695,13 @@ def _open_raid_menu_and_click_retreat(timeout=30.0):
     while True:
         check_stop()
         point = retreat_menu_point()
-        if point:
-            return click_viewport(int(point['x']), int(point['y']), jit=2,
-                                  label='menu:撤退')
+        if point and _click_retreat_menu_button(point):
+            return True
         now = time.time()
         if now >= deadline:
             log('！單次流程：等了 %.0f 秒仍無法打開戰鬥選單並點到撤退' % timeout)
             return False
-        menu_point = raid_menu_point()
+        menu_point = raid_menu_point() if not point else None
         if menu_point and now - last_menu_click >= 1.2:
             if not logged:
                 log('單次流程：打開右上角戰鬥選單')
@@ -2709,15 +2716,17 @@ def _open_raid_menu_and_click_retreat(timeout=30.0):
                     check_stop()
                     sleep_i(rnd(0.12, 0.22))
                     point = retreat_menu_point()
-                    if point:
-                        return click_viewport(int(point['x']), int(point['y']), jit=2,
-                                              label='menu:撤退')
+                    if point and _click_retreat_menu_button(point):
+                        return True
         sleep_i(rnd(0.2, 0.35))
 
 
 def _wait_retreat_confirm_or_left(timeout=10.0):
     """等含「撤退」字樣的確認 OK，或已經離開戰鬥 URL。回傳 (狀態, 座標)。"""
-    deadline = time.time() + float(timeout)
+    deadline = time.monotonic() + float(timeout)
+    menu_since = None
+    raid_url = None
+    retried = False
     while True:
         check_stop()
         sleep_i(rnd(0.25, 0.4))
@@ -2731,8 +2740,24 @@ def _wait_retreat_confirm_or_left(timeout=10.0):
         point = retreat_confirm_point()
         if point:
             return 'confirm', point
-        if time.time() >= deadline:
+        now = time.monotonic()
+        if now >= deadline:
             return 'timeout', None
+        if raid_url is None and '#raid' in url:
+            raid_url = url
+        if retried or not raid_url or url != raid_url:
+            continue
+        button = retreat_menu_point()
+        if not button:
+            menu_since = None
+        elif menu_since is None:
+            menu_since = now
+        elif now - menu_since >= 1.5:
+            # The menu is still interactive, so the first click may have been
+            # swallowed. Retry only the menu button, never the confirmation.
+            retried = True
+            log('單次流程：戰鬥選單仍開啟，重新確認撤退按鈕並補點一次')
+            _click_retreat_menu_button(button)
 
 
 def _wait_left_battle(timeout=20.0):

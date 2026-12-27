@@ -869,6 +869,22 @@ class AssistPresetTests(unittest.TestCase):
 # ===================== 單次流程：進場 → FULL AUTO → 撤退 =====================
 @refresh_patch("gbf_cdp.BattleRefresh", new=disabled_refresh)
 class OneCycleTests(unittest.TestCase):
+    def test_retries_retreat_once_if_menu_remains_open(self):
+        button = {"x": 30, "y": 40}
+        confirmation = {"x": 50, "y": 60}
+        with (
+            mock.patch.object(g, "check_stop"),
+            mock.patch.object(g, "sleep_i"),
+            mock.patch.object(g, "battle_state", return_value={"url": "https://game.granbluefantasy.jp/#raid/123"}),
+            mock.patch.object(g, "one_cycle_retired", return_value=False),
+            mock.patch.object(g, "retreat_confirm_point", side_effect=[None, None, None, confirmation]),
+            mock.patch.object(g, "retreat_menu_point", return_value=button),
+            mock.patch.object(g, "_click_retreat_menu_button") as click,
+            mock.patch.object(g.time, "monotonic", side_effect=[0, .3, 2, 3]),
+        ):
+            self.assertEqual(g._wait_retreat_confirm_or_left(), ("confirm", confirmation))
+        click.assert_called_once_with(button)
+
     def setUp(self):
         self._tab = g.TAB
         self._wait_page = mock.patch.object(g, '_wait_for_gbf_page', return_value=True)
