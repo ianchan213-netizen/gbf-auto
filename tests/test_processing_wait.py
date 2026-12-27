@@ -246,8 +246,11 @@ class ProcessingTests(unittest.TestCase):
 
     def test_auto_result_while_waiting_for_next(self):
         result = URL.replace("#raid/", "#result/")
-        with patch.object(g, "battle_state", side_effect=[dict(url=URL), dict(url=result)]):
+        with (patch.object(g, "battle_state", side_effect=[dict(url=URL), dict(url=result)]),
+              patch.object(g, "read_text", return_value="QUEST RESULTS"),
+              patch.object(g, "retire_next_point") as point):
             self.assertEqual(g._click_retire_next_and_wait_result(), result)
+        point.assert_not_called()
         self.click.assert_not_called()
 
     def test_timed_full_reload_still_stops_for_verification(self):

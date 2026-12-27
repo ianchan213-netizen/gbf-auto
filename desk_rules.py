@@ -54,6 +54,9 @@ def run_rules(kind, options, *, minutes, backend, preset=None):
                     f"{count} 人基準 → {hp}%" for count, hp in preset[f"hp_thresholds_{n}"])))
         else:
             rows.append(("流程", "單次撤退" if preset["mode"] == "once" else "循環撤退"))
+            if preset["mode"] == "loop":
+                rows.append(("定時休息後續行", "複查本場結算後繼續原關卡"
+                             if preset.get("_auto_resume") else "關閉，需手動繼續"))
         if preset["mode"] == "presets":
             rows.append(("捲動上限", str(preset["list_scroll_max"])))
     game = getattr(options, "game", options)
