@@ -91,6 +91,58 @@ class ProcessingTests(unittest.TestCase):
             self.assertTrue(g._wait_one_cycle_turn2(timeout=25))
         attack.assert_called_once_with(".btn-attack-start", jit=0)
 
+    def test_timed_full_reload_handles_processing_popup_before_turn_two(self):
+        rule = g.BattleRefresh(now=lambda: self.t)
+        rule.deadline = 5
+        clicked = False
+        def current():
+            if not self.reload.called:
+                return dict(url=URL, ready=True, turn="1", full_active=True)
+            if not clicked:
+                return dict(url=URL, ready=True, turn="1", dialog=True)
+            return dict(url=URL, ready=True, turn="2")
+        def dismiss(x, y, **kwargs):
+            nonlocal clicked
+            self.assertTrue(kwargs["guard"](x, y))
+            clicked = True
+            return True
+        self.click.side_effect = dismiss
+        with patch.object(g, "battle_state", side_effect=current), \
+             patch.object(g, "click_one_cycle_full") as full, \
+             patch.object(g, "click_sel") as attack:
+            self.assertTrue(g._wait_one_cycle_turn2(timeout=25, refresh_rule=rule))
+        self.reload.assert_called_once()
+        self.click.assert_called_once()
+        full.assert_not_called()
+        attack.assert_not_called()
+
+    def test_timed_full_reload_does_not_repeat_processing_ok(self):
+        state = dict(url=URL, ready=True, turn="1", dialog=True)
+        with patch.object(g, "battle_state", return_value=state):
+            self.assertIsNone(g._wait_one_cycle_battle(5, processing_raid=URL))
+        self.click.assert_called_once()
+
+    def test_timed_full_reload_rejects_unrecognized_or_other_raid_dialog(self):
+        self.point.return_value = None
+        for url in (URL, URL + "4"):
+            with self.subTest(url=url), patch.object(g, "battle_state",
+                    return_value=dict(url=url, ready=True, turn="1", dialog=True)):
+                self.assertIsNone(g._wait_one_cycle_battle(5, processing_raid=URL))
+        self.click.assert_not_called()
+
+    def test_initial_entry_does_not_dismiss_processing_popup(self):
+        with patch.object(g, "battle_state",
+                return_value=dict(url=URL, ready=True, turn="1", dialog=True)):
+            self.assertIsNone(g._wait_one_cycle_battle(5))
+        self.click.assert_not_called()
+
+    def test_timed_full_reload_still_stops_for_verification(self):
+        with patch.object(g, "battle_state",
+                return_value=dict(url=URL, dialog=True, verification_form=True)):
+            with self.assertRaises(g.CaptchaDetected):
+                g._wait_one_cycle_battle(5, processing_raid=URL)
+        self.click.assert_not_called()
+
     def test_unknown_popup(self):
         self.dialog = True
         self.point.return_value = None
