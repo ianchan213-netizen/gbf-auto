@@ -124,6 +124,19 @@ class BattleFlow(unittest.TestCase):
         self.assertGreaterEqual(self.now, 10)
         self.page.enable_ready.assert_not_called()
 
+    def test_water_enabled_before_turn_is_visible_after_entry_reload(self):
+        self.rule.entry = True
+        frames = iter([state(), state(epoch=2, turn=None)])
+        self.page.state.side_effect = lambda: next(
+            frames, state(epoch=1 + self.page.reload.call_count)
+        )
+        with patch.object(water, "ready", return_value=water.Ready(True, (235, 366))), \
+             patch.object(water, "summon", return_value=water.Summon(False, False)):
+            battle.water_turn(self.page, self.log)
+        self.assertEqual(self.page.reload.call_count, 2)
+        self.assertGreaterEqual(self.now, 10)
+        self.page.press.assert_not_called()
+
     def test_water_entry_refresh_does_not_skip_full_timer(self):
         self.rule.entry = True
         self.page.state.side_effect = lambda: state(epoch=1 + self.page.reload.call_count)

@@ -103,7 +103,7 @@ class PresetEditor:
         self.url = tk.StringVar(value=self.data["one_cycle_url"])
         self.fallback = tk.StringVar(value=self.data["fallback_list_url"])
         self.scroll_max = tk.StringVar(value=str(self.data["list_scroll_max"]))
-        self.note = DisplayVar(value="設定保存在本機")
+        self.note = DisplayVar(value="支援英日文。請自行選擇助戰召喚石，程式會等候關卡 OK 最多 45 秒。")
         style = ttk.Style(parent)
         configure_styles(style)
         outer = ttk.Frame(parent)

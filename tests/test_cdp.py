@@ -950,11 +950,12 @@ class OneCycleTests(unittest.TestCase):
         nav.assert_not_called()
 
     def test_supporter_ok_and_full_have_no_coordinate_fallback(self):
-        with mock.patch.object(g, 'click_sel', return_value=False) as click_sel, \
+        with mock.patch.object(g, 'evaluate', return_value=None) as probe, \
              mock.patch.object(g, 'click_viewport') as click_vp, \
              mock.patch.object(g, 'log'):
             self.assertFalse(g.click_one_cycle_supporter_ok())
-        click_sel.assert_called_once_with(g.ONE_CYCLE_SUPPORTER_OK_SEL, jit=2)
+        self.assertIn(json.dumps(g.ONE_CYCLE_SUPPORTER_OK_SEL), probe.call_args.args[0])
+        self.assertIn(g.ONE_CYCLE_URL, probe.call_args.args[0])
         click_vp.assert_not_called()
 
         with mock.patch.object(g, 'battle_state', return_value={
@@ -1180,7 +1181,7 @@ class OneCycleTests(unittest.TestCase):
             for patcher in reversed(started):
                 patcher.stop()
         started_mocks['click_one_cycle_supporter_ok'].assert_not_called()
-        self.assertIn('等不到サポーター畫面', reason)
+        self.assertIn('等不到助戰頁', reason)
 
     def test_no_full_or_retreat_when_battle_screen_never_becomes_ready(self):
         p = self._safe_page_patches(

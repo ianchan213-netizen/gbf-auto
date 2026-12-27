@@ -86,6 +86,10 @@ class TabLost(Exception):
     """GBF 分頁／CDP 連線不見了。"""
 
 
+class SupporterOKTimeout(TimeoutError):
+    """The target page is open but no usable quest confirmation appeared."""
+
+
 class NeedsLogin(Exception):
     """停在登入／帳號選擇／遊戲初始設定畫面：要人手介入，不是程式壞了。
 
@@ -1158,7 +1162,7 @@ RAID_MENU_POINT_JS = """
 """.strip()
 
 
-RETREAT_CONFIRM_POINT_JS = """
+RETREAT_CONFIRM_POINT_JS = r"""
 (() => {
   __HELPERS__
   // 只認 GBF 的通用確認彈窗，而且文字必須是「撤退」的確認句；其他提及撤退的
@@ -1167,10 +1171,12 @@ RETREAT_CONFIRM_POINT_JS = """
   // 實測一般 quest 的彈窗是 .pop-result-withdraw，文字是「撤退確認」＋
   // 「撤退した場合、…」；其他模式仍可能是「撤退しますか」等問句。
   const confirmWord = /撤退確認|撤退しますか|バトルを撤退し|バトルから撤退し/;
+  const english = /^(?:confirm retreat|retreat confirmation|(?:are you sure you want to |do you want to )?retreat(?: from (?:this |the )?(?:raid )?battle)?\?)$/i;
   for (let i = 0; i < boxes.length; i++) {
     const box = boxes[i];
-    const txt = String(box.innerText || '');
-    if (!box.classList.contains('pop-result-withdraw') && !confirmWord.test(txt)) continue;
+    const txt = String(box.innerText || '').trim();
+    if (!box.classList.contains('pop-result-withdraw') && !confirmWord.test(txt) &&
+        !txt.split(/\r?\n/).some(line => english.test(line.trim()))) continue;
     const ok = box.querySelector('.btn-usual-ok');
     if (!ok || !__interactable(ok)) continue;
     const r = ok.getBoundingClientRect();
@@ -2345,8 +2351,10 @@ def apply_config(values, save=False, path=None):
 # ===================== 單次流程：進場 → FULL AUTO → 撤退 =====================
 def _one_cycle_login_screen(txt):
     txt = txt or ''
-    return ('ログインするアカウントを選択してください' in txt) or ('ゲーム初期設定' in txt) \
-        or ('ログイン' in txt and 'キャンセル' in txt)
+    return ('ログインするアカウントを選択してください' in txt or 'ゲーム初期設定' in txt
+            or ('ログイン' in txt and 'キャンセル' in txt)
+            or bool(re.search(r'\b(?:select|choose) an account to (?:log|sign) in\b', txt, re.I))
+            or (bool(re.search(r'(?im)^\s*(?:log ?in|sign in)\s*$', txt)) and 'Cancel' in txt))
 
 
 def _wait_for_gbf_page(timeout=30.0):
@@ -2379,12 +2387,36 @@ def _wait_for_gbf_page(timeout=30.0):
     return False
 
 
+SUPPORTER_OK_POINT_JS = r"""
+(() => {
+  __HELPERS__
+  if (location.href.replace(/\/$/, '') !== __TARGET__) return null;
+  const buttons = [...document.querySelectorAll('.btn-usual-ok')].filter(__displayed);
+  if (buttons.length !== 1) return null;
+  const ok = buttons[0];
+  if (!ok.matches(__SEL__) || ok.closest('.disable,.disabled,.is-disabled,.btn-disabled')) return null;
+  const dialogs = document.querySelectorAll('.pop-show,.pop-usual,[role="dialog"]');
+  if ([...dialogs].some(box => __displayed(box) && !box.contains(ok))) return null;
+  const point = __hitPoint(ok);
+  return point ? {x:point[0], y:point[1], epoch:performance.timeOrigin} : null;
+})()
+""".strip()
+
+
+def _supporter_ok_point(target):
+    """EN/JP share quest attributes. Never select a summon or use a generic OK."""
+    selector = one_cycle_supporter_ok_selector(target)
+    if not selector:
+        return None
+    return evaluate(_js(SUPPORTER_OK_POINT_JS, target=target.rstrip('/'), sel=selector))
+
+
 def _wait_one_cycle_supporter(target, timeout=45.0):
-    """Wait for the target's actual actionable OK, allowing one safe navigation retry."""
+    """Wait for the exact quest OK. A loaded summon list alone isn't a confirmation."""
     deadline = time.monotonic() + float(timeout)
     retry_at = time.monotonic() + min(12.0, float(timeout) / 2)
     retried = False
-    selector = one_cycle_supporter_ok_selector(target)
+    waiting_for_ok = False
     last_url = ''
     while time.monotonic() < deadline:
         check_stop()
@@ -2394,10 +2426,13 @@ def _wait_one_cycle_supporter(target, timeout=45.0):
             last_url = cur
             if _one_cycle_login_screen(txt):
                 raise NeedsLogin('現在是登入／帳號選擇畫面')
-            if cur.rstrip('/') == target.rstrip('/') and 'サポーター' in txt:
-                point = evaluate(_js(POINT_JS, sel=selector)) if selector else None
+            if cur.rstrip('/') == target.rstrip('/'):
+                point = _supporter_ok_point(target)
                 if point:
-                    return txt
+                    return point
+                if not waiting_for_ok:
+                    log('單次流程：已到助戰頁，等待關卡 OK。若仍在召喚石列表，請自行選擇')
+                    waiting_for_ok = True
             # The game can replace the requested hash with its home page during startup.
             # Retry only from a known safe official page, never from a battle or a popup.
             if not retried and time.monotonic() >= retry_at:
@@ -2420,21 +2455,24 @@ def _wait_one_cycle_supporter(target, timeout=45.0):
         except Exception as e:
             log('單次流程：等待頁面載入中（略過這次讀取）', repr(e))
         sleep_i(rnd(0.35, 0.65))
-    log('單次流程：目標畫面／可點 OK 等待逾時，最後網址', last_url[:150])
+    if last_url.rstrip('/') == target.rstrip('/'):
+        # Do not leave the summon list for the result link on subsequent loops.
+        raise SupporterOKTimeout(f'已到助戰頁，{timeout:g} 秒內未找到可點的關卡 OK')
+    log('單次流程：等待助戰頁逾時，最後網址', last_url[:150])
     return None
 
 
 def click_one_cycle_supporter_ok(target=None):
-    """只點目標關卡的サポーター OK（用網址的 quest id／type id 綁定，不用通用 OK／座標）。"""
+    """Recheck this quest and the same unobstructed OK immediately before input."""
     check_stop()
-    selector = one_cycle_supporter_ok_selector(target or ONE_CYCLE_URL)
-    if not selector:
-        log('！單次流程：目標網址格式不允許，無法產生サポーター OK selector')
+    target = target or ONE_CYCLE_URL
+    point = _supporter_ok_point(target)
+    if not point:
         return False
-    if not click_sel(selector, jit=2):
-        log('！單次流程：找不到目標關卡的サポーター OK（%s）' % selector)
-        return False
-    return True
+    return click_viewport(
+        point['x'], point['y'], jit=0, label='supporter OK',
+        guard=lambda x, y: (x, y) == (point['x'], point['y']) and _supporter_ok_point(target) == point,
+    )
 
 
 def click_one_cycle_full():
@@ -2557,6 +2595,12 @@ def _processing_ok(url):
     (() => {
       if (location.href !== __URL__) return null;
       const hits = [];
+      const processing = text => {
+        const s = text.replace(/[\s\u200b\u200e\u200f]/g, '');
+        if (/^ターン処理待機直前のターンを処理中です[。.]?(?:OK)?$/i.test(s)) return true;
+        const body = s.replace(/^(?:TurnProcessing|ProcessingTurn|WaitingforTurn(?:Processing)?|TurninProgress)/i, '');
+        return /^(?:Thepreviousturnis(?:still)?beingprocessed|Processing(?:the)?previousturn)[.]{0,3}(?:OK)?$/i.test(body);
+      };
       for (const ok of document.querySelectorAll(__OK__)) {
         const r = ok.getBoundingClientRect();
         const x = Math.round(r.left+r.width/2), y = Math.round(r.top+r.height/2);
@@ -2564,8 +2608,7 @@ def _processing_ok(url):
         if (!hit || !ok.contains(hit)) continue;
         let popup = ok.parentElement;
         while (popup && !popup.matches('body,#wrapper') &&
-               !/^ターン処理待機直前のターンを処理中です[。.]?(?:OK)?$/i.test(
-                 (popup.innerText || '').replace(/[\s\u200b\u200e\u200f]/g, ''))) {
+               !processing(popup.innerText || '')) {
           popup = popup.parentElement;
         }
         if (!popup || popup.matches('body,#wrapper')) continue;
@@ -2851,7 +2894,7 @@ def run_one_cycle(url=None, loop=False):
     rounds = 0
     last_success = None
     entry_failures = {
-        '單次流程未開始：等不到サポーター畫面',
+        '單次流程未開始：等不到助戰頁',
         '單次流程未開始：找不到 OK',
         '單次流程中止：等不到戰鬥畫面',
     }
@@ -2891,12 +2934,16 @@ def _run_one_cycle_round(target):
     log('單次流程開始：直接開啟目標', target)
     cdp_call('Page.navigate', {'url': target}, timeout=30)
     note('navigate', url=target)
-    log('單次流程：已開啟目標，等待サポーター畫面')
-    txt = _wait_one_cycle_supporter(target, 45.0)
-    if txt is None:
-        log('！單次流程：等不到サポーター畫面 -> 不送任何輸入')
-        return '單次流程未開始：等不到サポーター畫面'
-    log('單次流程：サポーター画面 -> OK')
+    log('單次流程：已開啟目標，等待英日文助戰頁及關卡 OK')
+    try:
+        ready = _wait_one_cycle_supporter(target, 45.0)
+    except SupporterOKTimeout as exc:
+        log('單次流程：%s，未點擊' % exc)
+        return '單次流程未開始：' + str(exc)
+    if not ready:
+        log('單次流程：等不到助戰頁，未點擊')
+        return '單次流程未開始：等不到助戰頁'
+    log('單次流程：已找到目標關卡 OK，點擊前再次確認')
     if not click_one_cycle_supporter_ok(target):
         log('！單次流程：找不到目標關卡可點的 OK -> 停止')
         return '單次流程未開始：找不到 OK'

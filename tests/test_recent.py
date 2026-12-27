@@ -49,6 +49,14 @@ def finder(epoch=1):
     return view(0, epoch, view="finder", emptyList=False)
 
 
+def actions(page):
+    return [
+        "reload" if c.args[0] == "Page.reload" else c.args[1]["x"]
+        for c in page.tab.send.call_args_list
+        if c.args[1].get("type") != "mouseReleased"
+    ]
+
+
 class RecentTests(unittest.TestCase):
     def test_popup_once_then_3_4_2_and_only_one_return_to_finder(self):
         page = stub_page()
@@ -94,6 +102,87 @@ class RecentTests(unittest.TestCase):
             if c.args[1].get("type") == "mousePressed"
         ]
         self.assertEqual(x, [120, 360])
+
+    def test_after_30_seconds_already_on_finder_reopen_recent_before_counting(self):
+        for epoch in (1, 2):
+            page = stub_page()
+            page.tab.evaluate.side_effect = (
+                [view(3)] * 2
+                + [finder(epoch)] * 4
+                + [view(1, epoch)] * 4
+                + [finder(epoch)] * 2
+            )
+            emit = Mock()
+            recent.wait_for_space(page, emit)
+            self.assertIn("Joined 1/3", emit.call_args.args[0])
+            self.assertEqual(actions(page), [120, 360])
+
+    def test_changed_recent_after_wait_is_counted_without_another_reload(self):
+        page = stub_page()
+        page.tab.evaluate.side_effect = [view(3)] * 2 + [view(2)] * 4 + [finder()] * 2
+        emit = Mock()
+        recent.wait_for_space(page, emit)
+        self.assertIn("Joined 2/3", emit.call_args.args[0])
+        self.assertEqual(actions(page), [360])
+
+    def test_slow_reload_finder_still_three_then_one_rechecks_before_release(self):
+        page = stub_page()
+        page.tab.evaluate.side_effect = (
+            [view(3)] * 5
+            + [finder(2) | {"busy": True}] * 35
+            + [finder(2)] * 4
+            + [view(3, 2)] * 2
+            + [view(1, 2)] * 4
+            + [finder(2)] * 2
+        )
+        emit = Mock()
+        recent.wait_for_space(page, emit)
+        self.assertEqual(actions(page), ["reload", 120, 360])
+        self.assertEqual(sum(c.args == (30,) for c in page.sleep.call_args_list), 2)
+        self.assertIn("Joined 1/3", emit.call_args.args[0])
+        self.assertTrue(any("加载标记" in c.args[0] for c in emit.call_args_list))
+
+    def test_missed_tab_click_reacquires_new_position_once(self):
+        page = stub_page()
+        moved = finder(2) | {"recentTab": [134, 220]}
+        page.tab.evaluate.side_effect = (
+            [view(3)] * 5
+            + [finder(2)] * 4
+            + [moved] * 32
+            + [view(2, 2)] * 4
+            + [finder(2)] * 2
+        )
+        recent.wait_for_space(page, Mock())
+        self.assertEqual(actions(page), ["reload", 120, 134, 360])
+
+    def test_still_finder_never_assumes_zero_or_repeatedly_clicks(self):
+        page = stub_page()
+        page.tab.evaluate.return_value = finder()
+        with self.assertRaisesRegex(Unsafe, "当前仍在 Finder"):
+            recent.wait_for_space(page, Mock())
+        self.assertEqual(actions(page), [120, 120])
+
+    def test_old_document_cannot_release_wait_or_trigger_second_reload(self):
+        page = stub_page()
+        page.tab.evaluate.side_effect = [view(3)] * 5 + [finder()] * 90
+        with self.assertRaisesRegex(Unsafe, "尚未读到刷新后的新页面"):
+            recent.wait_for_space(page, Mock())
+        self.assertEqual(actions(page), ["reload"])
+
+    def test_verification_or_dialog_during_extended_wait_prevents_tab_retry(self):
+        for invalid, error in [
+            ({"verification": True}, VerificationRequired),
+            (view(1, 2, dialog=True), Unsafe),
+            (view(1, 2, done=True), Unsafe),
+        ]:
+            page = stub_page()
+            page._capture = Mock(return_value=Image.new("RGB", (479, 1118)))
+            page.tab.evaluate.side_effect = (
+                [view(3)] * 5 + [view(2, 2, view=None)] * 32 + [invalid]
+            )
+            with self.assertRaises(error):
+                recent.wait_for_space(page, Mock())
+            self.assertEqual(actions(page), ["reload"])
 
     def test_no_join_on_empty_unknown_or_loading(self):
         for s in [

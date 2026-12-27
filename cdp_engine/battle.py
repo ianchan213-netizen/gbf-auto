@@ -168,7 +168,7 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
 
 
 def water_turn(page, emit):
-    """Require READY Enabled on initial entry and once more after the paired cue."""
+    """Confirm READY Enabled or live FULL on entry and after each reload."""
     from raid_session import ep_notice, is_party
 
     from . import water
@@ -180,6 +180,8 @@ def water_turn(page, emit):
     tapped = False
     enabled = False
     hud_frames = 0
+    hud_candidate = None
+    hud_pressed = False
     first_turn = None
     refresh_rule = BattleRefresh()
     entry_checked = False
@@ -203,13 +205,15 @@ def water_turn(page, emit):
             raise Unsafe("水大巴未进入预期战斗页")
         if battle_url is not None and state["url"] != battle_url:
             raise Unsafe("战斗已切换，停止水大巴操作")
-        if state["ok"]:
+        if state["ok"] or state.get("dialog"):
             raise Unsafe("战斗出现未知确认框")
         if state["epoch"] == previous_epoch:
             continue
         if epoch is None:
             epoch = state["epoch"]
             battle_url = state["url"]
+            hud_candidate = None
+            hud_pressed = False
         if state.get("turn") and not entry_checked:
             entry_checked = True
             if refresh_rule.entered():
@@ -225,34 +229,66 @@ def water_turn(page, emit):
         image = page.frame()
         if not enabled:
             indicator = water.ready(image)
+            evidence = "READY Enabled"
             if indicator is not None:
+                hud_candidate = None
                 if not indicator.enabled:
-                    if tapped:
+                    if tapped or hud_pressed or state.get("active"):
                         continue
                     tapped = page.enable_ready(state, indicator)
                     if tapped:
                         emit("水大巴 · READY 未开启，已点一次，等待 Enabled")
                         continue
                     # A late Enabled banner appeared on the second read.
-                enabled = True
-                delay = refresh_rule.full_started(state.get("turn"))
-                if delay is not None:
-                    emit(f"全局规则 · READY Enabled 后 {delay:.1f} 秒刷新一次")
-                if previous_epoch is not None and not refresh_rule.pending:
-                    emit("水大巴 · 刷新后已确认 READY Enabled")
-                    return
-                emit("水大巴 · 入场已确认 READY Enabled")
+            elif state.get("turn") and state.get("active"):
+                evidence = "战斗页 FULL 已开启"
+            else:
+                # READY can disappear between frames. Never toggle a running
+                # FULL or infer success from a click. A visible button alone
+                # does not establish that the battle is waiting for input.
+                if state.get("full") or state.get("turn"):
+                    hud_frames += 1
+                actionable = (
+                    state.get("turn") and state.get("full")
+                    and state.get("active") is False and not state.get("cutin")
+                    and (state.get("attack") or state.get("fullOff"))
+                    and not tapped and not hud_pressed
+                )
+                candidate = (
+                    state.get("turn"), state.get("full"), state.get("attack"), state.get("fullOff")
+                ) if actionable else None
+                if candidate and candidate == hud_candidate:
+                    try:
+                        page.press(state, "full")
+                    except TargetChanged:
+                        candidate = None
+                    else:
+                        hud_pressed = True
+                        hud_frames = 0
+                        emit("水大巴 · 已进入战斗页，补按一次 FULL，等待开启确认")
+                hud_candidate = candidate
+                if hud_frames >= (6 if tapped and not state.get("cutin") else 24):
+                    raise Unsafe("未能确认 READY Enabled 或战斗页 FULL 已开启，未重复切换 FA")
                 continue
-            if state.get("full") or state.get("turn"):
-                hud_frames += 1
-                if hud_frames >= 6:
-                    raise Unsafe("未能确认 READY 的 Enabled，未重复切换 FA")
+            enabled = True
+            if first_turn is None:
+                first_turn = state.get("turn")
+            delay = refresh_rule.full_started(state.get("turn"))
+            if delay is not None:
+                emit(f"全局规则 · FULL 后 {delay:.1f} 秒刷新一次")
+            # An entry reload may show Enabled before TURN has rendered.
+            # Continue until the first FULL timer has actually been scheduled.
+            if (previous_epoch is not None and not refresh_rule.pending
+                    and (summon_refreshed or refresh_rule.finished)):
+                emit(f"水大巴 · 刷新后已确认 {evidence}")
+                return
+            emit(f"水大巴 · 入场已确认 {evidence}")
             continue
         if state.get("turn") and first_turn is None:
             first_turn = state["turn"]
         delay = refresh_rule.full_started(state.get("turn"))
         if delay is not None:
-            emit(f"全局规则 · READY Enabled 后 {delay:.1f} 秒刷新一次")
+            emit(f"全局规则 · FULL 后 {delay:.1f} 秒刷新一次")
         if not state.get("dialog") and refresh_rule.due():
             page.reload(state)
             emit("全局规则 · TURN 1 FULL 后 10–15 秒刷新一次")
@@ -281,4 +317,4 @@ def water_turn(page, emit):
         raise Unsafe("未同时确认紫色召唤与 Quick Summon 已使用，未执行召唤刷新")
     if battle_url is None or (epoch is None and previous_epoch):
         raise Stalled("等待水大巴战斗载入超时")
-    raise Unsafe("未能核实 READY Enabled，请手动确认 FA")
+    raise Unsafe("未能核实 READY Enabled 或战斗页 FULL，请手动确认 FA")

@@ -5,7 +5,7 @@ from functools import partial
 from raid_session import Stalled, ep_notice, is_finder, is_party
 from raid_vision import PartyNotReady, Unsafe, party_from_buttons
 
-from .page import ASSIST, loading, supporter, supporter_controls
+from .page import ASSIST, current_raid_ok, loading, supporter, supporter_controls
 
 
 def inspect_entry(state, image, check_party, *, seofon=False):
@@ -42,8 +42,10 @@ def dimensions(state, image):
     )
 
 
-def confirm_entry(page, check_party, emit, now, team_message, *, seofon=False):
-    """Require stable visual evidence even if DOM button labels are missing."""
+def confirm_entry(
+    page, check_party, emit, now, team_message, *, seofon=False, current_team=False
+):
+    """Use the game's OK for current-team raids, with image fallback for older layouts."""
     deadline = now() + 18
     route = None
     previous = None
@@ -70,9 +72,19 @@ def confirm_entry(page, check_party, emit, now, team_message, *, seofon=False):
             route = current
             # Time spent waiting for the hash change is not a failed image read.
             deadline = now() + 18
-            emit("已进入参战页 · 等待编成及 Cancel、OK 显示")
+            emit(
+                "已进入参战页 · 等待参战 OK"
+                if current_team
+                else "已进入参战页 · 等待编成及 Cancel、OK 显示"
+            )
         if current != route or state["done"]:
             raise Unsafe("参战房间或窗口已变化，未点击")
+        if current_team and current_raid_ok(state):
+            page.confirm_current_raid(state)
+            emit(f"{team_message} · 已点网页 OK")
+            return
+        if current_team and state.get("dialog") and not state.get("partyDialog"):
+            raise Unsafe("编成页上有其他弹窗，未点参战 OK")
         image = page.frame()
         frames += 1
         try:

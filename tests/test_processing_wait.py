@@ -132,6 +132,12 @@ class ProcessingPopupDomTests(unittest.TestCase):
         };
         global.document = {querySelectorAll: () => [ok], elementFromPoint: () => ok};
         assert.deepEqual(eval(query), {x:30, y:35, epoch:42});
+        wrapper.innerText = 'Waiting for Turn\nThe previous turn is still being processed.\nOK';
+        assert.deepEqual(eval(query), {x:30, y:35, epoch:42});
+        wrapper.innerText = 'Waiting for Turn\nUse an item?\nOK';
+        assert.equal(eval(query), null);
+        wrapper.innerText = 'Turn Processing\nThe previous turn is being processed.\nOK';
+        assert.deepEqual(eval(query), {x:30, y:35, epoch:42});
         const cancel = {getClientRects: () => [{}], contains: () => false};
         wrapper.querySelectorAll = () => [ok, cancel];
         assert.equal(eval(query), null);
