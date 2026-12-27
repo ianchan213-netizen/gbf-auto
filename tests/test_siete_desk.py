@@ -33,6 +33,21 @@ def worker_state():
 
 
 class Controls(unittest.TestCase):
+    def test_both_stop_buttons_cancel_rest_and_unlock_controls(self):
+        for stop_button in (Desk.stop_now, Desk.safe_stop):
+            with self.subTest(button=stop_button.__name__):
+                ui = MagicMock()
+                ui.clock = BreakClock(now=lambda: 100, choose=lambda low, high: low)
+                ui.clock.rest()
+                ui.thread = None
+                ui.auto_run = True
+                ui.stop_now.side_effect = lambda: Desk.stop_now(ui)
+                stop_button(ui)
+                self.assertIsNone(ui.clock.until)
+                self.assertFalse(ui.auto_run)
+                ui.request_animated_stop.assert_called_once_with()
+                ui.lock.assert_called_once_with(False)
+
     def test_foreground_uses_the_selected_list_without_a_fixed_boss_tab(self):
         ui = MagicMock()
         ui.profiles = load_profiles()

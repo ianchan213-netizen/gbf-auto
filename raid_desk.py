@@ -823,6 +823,9 @@ class Desk(ConsoleViews):
         )
 
     def safe_stop(self):
+        if self.clock.until is not None:
+            self.stop_now()
+            return
         if self.running_cdp and not self.stop.is_set():
             self.runtime.request_stop("safe")
             self.pause_btn.configure(state="disabled")
@@ -830,6 +833,16 @@ class Desk(ConsoleViews):
             self.report("已请求安全停止，处理完当前房间后停止")
 
     def stop_now(self):
+        if self.clock.until is not None:
+            self.auto_run = False
+            self.clock.pause()
+            self.clock.until = None
+            self.clock.accumulated = 0
+            self.finished = True
+            self.request_animated_stop()
+            self.lock(bool(self.thread))
+            self.report("已取消休息 · 已要求停止" if self.thread else "已取消休息 · 可重新開始")
+            return
         if self.thread and not self.stop.is_set():
             self.request_animated_stop()
 
@@ -1156,7 +1169,9 @@ class Desk(ConsoleViews):
         for button in (self.pause_btn, self.safe_btn):
             button.configure(
                 state="normal"
-                if on and self.running_cdp and (button is self.safe_btn or not self.preset_running) and not self.stop.is_set()
+                if (button is self.safe_btn and self.clock.left() > 0)
+                or (on and self.running_cdp and (button is self.safe_btn or not self.preset_running)
+                    and not self.stop.is_set())
                 else "disabled"
             )
         for c in self.controls + self.start_buttons:
@@ -1184,7 +1199,7 @@ class Desk(ConsoleViews):
     def tick(self):
         if (
             os.name == "nt"
-            and self.thread
+            and (self.thread or self.clock.until is not None)
             and ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8001
         ):
             self.stop_now()
@@ -1202,7 +1217,8 @@ class Desk(ConsoleViews):
                 if self.stop.is_set() and not self.alert:
                     self.status.set("已停止")
                 self.running_cdp = False
-                if self.preset_running and self.clock.elapsed() >= self.clock.limit and self.clock.until is None:
+                if (self.preset_running and not self.stop.is_set() and not self.alert
+                        and self.clock.elapsed() >= self.clock.limit and self.clock.until is None):
                     self.clock.rest()
                     self.finished = False
                 self.preset_running = False
@@ -1249,6 +1265,8 @@ class Desk(ConsoleViews):
                         f"休息中 · 本次 {self.clock.last_minutes} 分钟 · {how}"
                     )
                 self.rest_btn.config(state="disabled")
+                if self.safe_btn.instate(["disabled"]):
+                    self.safe_btn.state(["!disabled"])
             elif not self.finished and not self.thread:
                 self.finished = True
                 self.clock.until = None
