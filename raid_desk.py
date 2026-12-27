@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from desk_theme import Palette as C, FONT_FAMILY
 from desk_theme import (apply_theme, set_palette, load_mode, save_mode,
-                        recolor_widgets, set_titlebar_mode)
+                        recolor_widgets, set_titlebar_mode, control_icon, stop_keycap)
 from desk_language import DisplayVar, trad, localize_widgets
 import argparse
 import ctypes
@@ -27,7 +27,7 @@ from cdp_engine import (
 from cdp_engine import panel as finder_panel
 from cdp_engine import session as cdp_session
 from cdp_engine.verification import alert_async
-from desk_console import ConsoleViews, log_line
+from desk_console import ConsoleViews, RecentActions
 from gbf_runtime import RT
 from raid_session import BreakClock, Options, is_finder, run_session, safe_text
 from raid_vision import (
@@ -160,6 +160,9 @@ class Desk(ConsoleViews):
         root.configure(bg=C.BG)
         root.resizable(True, True)
         root.minsize(630, 635)
+        width = min(1260, root.winfo_screenwidth() - 40)
+        height = min(870, root.winfo_screenheight() - 90)
+        root.geometry(f"{max(630, width)}x{max(635, height)}")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.bus = queue.Queue()
         self.runtime = RT
@@ -205,23 +208,23 @@ class Desk(ConsoleViews):
         style = ttk.Style()
         apply_theme(style, font)
         root.after_idle(lambda: set_titlebar_mode(root, self.theme_mode))
-        header = tk.Frame(root, bg=C.HEADER, padx=22, pady=10)
+        header = tk.Frame(root, bg=C.HEADER, padx=18, pady=5)
         header.pack(fill="x")
         title_group = tk.Frame(header, bg=C.HEADER)
         title_group.grid(row=0, column=0, sticky="w")
-        tk.Label(title_group, text="GBF  救援助手", font=(FONT_FAMILY, 16, "bold"),
+        tk.Label(title_group, text="Raid Desk", font=("Georgia", 23, "bold"),
                  bg=C.HEADER, fg=C.HEADER_TEXT).pack(side="left")
         tk.Label(title_group, text=f"v{APP_VERSION}", font=(FONT_FAMILY, 9, "bold"),
                  bg=C.HOVER, fg=C.HEADER_TEXT, padx=7, pady=2).pack(side="left", padx=(9, 0))
         self.theme_button = ttk.Button(title_group, text="亮色模式" if self.theme_mode == "dark" else "暗色模式",
                                        style="Quiet.TButton", command=self.toggle_theme)
         self.theme_button.pack(side="left", padx=(12, 0))
-        tk.Label(
+        subtitle = tk.Label(
             header,
             textvariable=self.subtitle,
             bg=C.HEADER,
             fg=C.HEADER_MUTED,
-        ).grid(row=1, column=0, sticky="w")
+        )
         header.columnconfigure(0, weight=1)
         self.phase_badge = tk.Label(
             header,
@@ -233,20 +236,16 @@ class Desk(ConsoleViews):
             font=(FONT_FAMILY, 10, "bold"),
         )
         self.phase_badge.grid(row=0, column=1, padx=12)
-        tk.Label(header, textvariable=self.metric, bg=C.HEADER, fg=C.HEADER_TEXT,
-                 wraplength=260, justify="right").grid(
-            row=1, column=1, padx=12
-        )
-        tk.Label(
+        metric = tk.Label(header, textvariable=self.metric, bg=C.HEADER, fg=C.HEADER_TEXT,
+                          wraplength=300, justify="right")
+        timer = tk.Label(
             header,
             textvariable=self.timing,
             bg=C.HEADER,
             fg=C.HEADER_MUTED,
-            font=("Consolas", 18, "bold"),
-        ).grid(row=0, column=2, sticky="e")
-        tk.Label(header, textvariable=self.label, bg=C.HEADER, fg=C.HEADER_MUTED).grid(
-            row=1, column=2, sticky="e"
+            font=("Consolas", 16, "bold"),
         )
+        timer_label = tk.Label(header, textvariable=self.label, bg=C.HEADER, fg=C.HEADER_MUTED)
         self.controls = []
         self.tabs = ttk.Notebook(root)
         control, history, settings, help_view = [
@@ -270,96 +269,118 @@ class Desk(ConsoleViews):
         self.preset_tab = tk.Frame(self.tabs, bg=C.BG)
         self.tabs.add(self.preset_tab, text="救援設置")
         self.preset_editor = PresetEditor(self, self.preset_tab)
-        connection = tk.Frame(control, bg=C.BG)
-        connection.pack(fill="x", padx=17, pady=(10, 0))
+        from desk_mascot import MascotPanel
+
+        control.columnconfigure(0, weight=1)
+        control.rowconfigure(0, weight=1)
+        viewport = tk.Canvas(control, bg=C.BG, highlightthickness=0)
+        viewport.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(control, orient="vertical", command=viewport.yview)
+        viewport.configure(yscrollcommand=scrollbar.set)
+        body = tk.Frame(viewport, bg=C.BG)
+        body_window = viewport.create_window(0, 0, window=body, anchor="nw")
+        self.mascot_panel = MascotPanel(control, self.theme_mode)
+        self.mascot_panel.grid(row=0, column=2, sticky="ns", padx=(3, 13), pady=(9, 4))
+
+        def sync_viewport():
+            width, height = viewport.winfo_width(), viewport.winfo_height()
+            if width <= 1 or height <= 1:
+                return
+            needed = body.winfo_reqheight()
+            if needed > height and not scrollbar.winfo_manager():
+                scrollbar.grid(row=0, column=1, sticky="ns")
+            elif needed <= height and scrollbar.winfo_manager():
+                scrollbar.grid_remove()
+            viewport.itemconfigure(body_window, width=width, height=max(height, needed))
+            viewport.configure(scrollregion=(0, 0, width, max(height, needed)))
+
+        viewport.bind("<Configure>", lambda event: sync_viewport())
+        body.bind("<Configure>", lambda event: sync_viewport())
+
+        sections = []
+
+        def card(title, icon, stacked=False):
+            frame = ttk.Frame(body, style="RaidShell.TFrame", padding=(8, 5))
+            frame.columnconfigure(1, weight=1)
+            frame.rowconfigure(1, weight=1)
+            badge = ttk.Label(frame, text=title, style="RaidBadge.TLabel", width=12,
+                              **control_icon(frame, icon, "Badge"))
+            content = ttk.Frame(frame, style="RaidCardBody.TFrame")
+            badge.grid(row=0, column=0, padx=(0, 9), sticky="nw")
+            content.grid(row=1 if stacked else 0, column=0 if stacked else 1,
+                         columnspan=2 if stacked else 1, sticky="nsew")
+            if stacked:
+                badge.grid_configure(pady=(0, 4))
+            else:
+                sections.append((badge, content))
+            return frame, content
+
+        layout_mode = None
+
+        def fit_control(event):
+            nonlocal layout_mode
+            portrait = event.width >= 1080
+            inline = event.width >= 760
+            mode = (portrait, inline)
+            if mode == layout_mode:
+                return
+            layout_mode = mode
+            if portrait:
+                self.mascot_panel.grid()
+                subtitle.grid_remove()
+                metric.grid(row=0, column=2, padx=(0, 18))
+                timer_label.grid(row=0, column=3, padx=(0, 5))
+                timer.grid(row=0, column=4, sticky="e")
+            else:
+                self.mascot_panel.grid_remove()
+                subtitle.grid(row=1, column=0, sticky="w")
+                metric.grid(row=1, column=1, padx=6)
+                timer_label.grid(row=1, column=4, sticky="e")
+                timer.grid(row=0, column=4, sticky="e")
+            for badge, content in sections:
+                badge.grid_configure(pady=(0, 0) if inline else (0, 4))
+                content.grid_configure(row=0 if inline else 1, column=1 if inline else 0,
+                                       columnspan=1 if inline else 2)
+            self.root.after_idle(sync_viewport)
+
+        control.bind("<Configure>", fit_control, add="+")
+        environment, connection = card("系統與環境", "gear")
+        environment.pack(fill="x", padx=12, pady=(9, 5))
         for value, label in (("cdp", "后台 CDP"), ("desktop", "前台窗口")):
-            radio = tk.Radiobutton(
-                connection,
-                text=label,
-                variable=self.backend,
-                value=value,
-                command=self.switch_mode,
-                bg=C.BG,
-                fg=C.INK,
-                activebackground=C.BG,
-                selectcolor=C.SURFACE,
+            radio = ttk.Radiobutton(
+                connection, text=label, variable=self.backend, value=value,
+                command=self.switch_mode, style="RaidCard.TRadiobutton",
             )
-            radio.pack(side="left", padx=(0, 14))
+            radio.pack(side="left", padx=(0, 8))
             self.controls.append(radio)
-        self.chrome_btn = tk.Button(
-            connection,
-            text="打开专用 Chrome",
-            command=lambda: self.begin("open"),
-            bg=C.ACCENT_SOFT,
-            fg=C.ACCENT_DARK,
-            activebackground=C.HOVER,
-            activeforeground=C.INK,
-            bd=0,
-            padx=14,
-            pady=4,
-            cursor="hand2",
+        self.chrome_btn = ttk.Button(
+            connection, text="打开专用 Chrome", command=lambda: self.begin("open"),
+            style="Quiet.TButton", **control_icon(connection, "globe"),
         )
         self.chrome_btn.pack(side="right")
-        self.rest_btn = tk.Button(
-            connection,
-            text="现在休息",
-            command=self.rest,
-            bg=C.SECONDARY_SOFT,
-            fg=C.INK,
-            bd=0,
-            padx=11,
-            pady=4,
-            cursor="hand2",
+        self.rest_btn = ttk.Button(
+            connection, text="现在休息", command=self.rest, style="Quiet.TButton",
+            **control_icon(connection, "cup"),
         )
-        self.rest_btn.pack(side="right", padx=8)
-        form = tk.Frame(control, bg=C.SURFACE, highlightbackground=C.LINE, highlightthickness=1)
-        form.pack(fill="x", padx=16, pady=(8, 8))
+        self.rest_btn.pack(side="right", padx=4)
+        rescue, form = card("救援", "rescue")
+        rescue.pack(fill="x", padx=12, pady=(0, 5))
         form.columnconfigure(0, weight=1)
-        # Keep the artwork visible, with its own row when space is limited.
-        self.mascot = self.mascot_small = self.mascot_label = None
-        try:
-            from PIL import ImageTk
-            asset = "raid-mascot-dark.png" if self.theme_mode == "dark" else "raid-mascot-ui.png"
-            with Image.open(Path(__file__).resolve().parent / "assets" / asset) as art:
-                art = art.convert("RGBA")
-                large = art.copy()
-                large.thumbnail((138, 198), Image.Resampling.LANCZOS)
-                small = art.copy()
-                small.thumbnail((90, 128), Image.Resampling.LANCZOS)
-                self.mascot = ImageTk.PhotoImage(large, master=root)
-                self.mascot_small = ImageTk.PhotoImage(small, master=root)
-            self.mascot_label = tk.Label(form, image=self.mascot, bg=C.SURFACE, bd=0)
-            self.mascot_label.grid(row=0, column=1, rowspan=2, sticky="se", padx=(8, 0))
-            mascot_layout = ["wide"]
-            def fit_mascot(event):
-                layout = "wide" if event.width >= 735 else "narrow"
-                if layout == mascot_layout[0]:
-                    return
-                mascot_layout[0] = layout
-                if layout == "wide":
-                    self.mascot_label.configure(image=self.mascot)
-                    self.mascot_label.grid(row=0, column=1, rowspan=2, columnspan=1, sticky="se", padx=(8, 0))
-                else:
-                    self.mascot_label.configure(image=self.mascot_small)
-                    self.mascot_label.grid(row=2, column=0, rowspan=1, columnspan=2, sticky="e", pady=(2, 0))
-            form.bind("<Configure>", fit_mascot, add="+")
-        except (OSError, ValueError):
-            pass
         self.front = tk.Frame(form, bg=C.SURFACE)
         self.current = tk.Frame(form, bg=C.SURFACE)
         for view in (self.front, self.current):
-            view.grid(row=0, column=0, sticky="ew", padx=(16, 0), pady=(7, 0))
+            view.grid(row=0, column=0, sticky="ew", padx=0, pady=0)
             view.columnconfigure(1, weight=1)
 
         def caption(parent, label, row, col=0, color=C.INK):
             tk.Label(parent, text=label, bg=C.SURFACE, fg=color, anchor="w").grid(
-                row=row, column=col, sticky="w", padx=(0, 12), pady=3
+                row=row, column=col, sticky="w", padx=(0, 10), pady=1
             )
 
         def field(parent, row, label):
             caption(parent, label, row)
             line = tk.Frame(parent, bg=C.SURFACE)
-            line.grid(row=row, column=1, sticky="w", pady=3)
+            line.grid(row=row, column=1, sticky="w", pady=1)
             return line
 
         def spin(parent, var, lower, upper):
@@ -405,25 +426,22 @@ class Desk(ConsoleViews):
             anchor="w",
             justify="left",
             wraplength=540,
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=3)
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=1)
         self.panel_hint()
         caption(self.current, "战斗方式", 3)
         caption(self.current, "沿用当前队伍，开启 FULL 后返回列表", 3, 1)
+        checks = tk.Frame(self.current, bg=C.SURFACE)
+        checks.grid(row=4, column=0, columnspan=2, sticky="w")
         self.current_water = ttk.Checkbutton(
-            self.current,
-            variable=self.water_profile,
-            text="仅英文大巴使用水队 Set A，确认 READY 和召唤后复查 FA"
-            if water.FILE.is_file()
-            else "未登记水队截图，全部副本沿用当前队伍",
+            checks, variable=self.water_profile,
+            text="核对水队 Set A" if water.FILE.is_file() else "水队尚未登记",
         )
-        self.current_water.grid(row=4, column=0, columnspan=2, sticky="w", pady=2)
+        self.current_water.pack(side="left", padx=(0, 14))
         self.controls.append(self.current_water)
         current_cleanup = ttk.Checkbutton(
-            self.current,
-            text="开始前检查未确认战斗，按设置的间隔打开结算",
-            variable=self.cleanup,
+            checks, text="检查未确认战斗", variable=self.cleanup,
         )
-        current_cleanup.grid(row=6, column=0, columnspan=2, sticky="w", pady=2)
+        current_cleanup.pack(side="left")
         self.controls.append(current_cleanup)
 
         caption(self.front, "识别列表", 0)
@@ -483,8 +501,11 @@ class Desk(ConsoleViews):
         self.repaint_pending = False
         self.build_history(history)
         self.build_help(help_view)
-        self.cdp_form = tk.Frame(form, bg=C.SURFACE)
-        self.cdp_form.grid(row=1, column=0, sticky="ew", padx=(16, 0), pady=(0, 7))
+        rescue_actions = tk.Frame(form, bg=C.SURFACE)
+        rescue_actions.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        rescue_actions.columnconfigure(0, weight=1)
+        self.cdp_form = tk.Frame(rescue_actions, bg=C.SURFACE)
+        self.cdp_form.grid(row=0, column=0, sticky="w")
         line = field(self.cdp_form, 0, "场数上限")
         spin(line, self.maximum, 0, 9999)
         hint(line, "场　0 不限")
@@ -493,50 +514,45 @@ class Desk(ConsoleViews):
         )
         self.cutin_choice.pack(side="left", padx=(8, 0))
         self.controls.append(self.cutin_choice)
-        self.preset_editor.build_actions(control)
-        quick = tk.Frame(control, bg=C.BG)
-        quick.pack(fill="x", padx=12)
+        cycle_card, cycle = card("單次／迴圈", "loop")
+        cycle_card.pack(fill="x", padx=12, pady=(0, 5))
+        self.preset_editor.build_actions(cycle)
+        quick_card, quick = card("快捷操作", "bolt")
+        quick_card.pack(fill="x", padx=12, pady=(0, 5))
         actions = tk.Frame(root, bg=C.BG)
+        actions.columnconfigure(0, weight=1)
 
         for index in range(4):
-            actions.columnconfigure(index, weight=1, uniform="cols")
             quick.columnconfigure(index, weight=1, uniform="cols")
 
-        def button(label, cmd, row, col, color, fg):
-            from tkinter import ttk
-            role = {C.ACCENT: "Primary", C.SECONDARY: "Secondary", C.WARNING: "Warning",
-                    C.DANGER: "Danger", C.SECONDARY_SOFT: "Quiet"}[color]
-            btn = ttk.Button(
-                quick if row == 0 else actions, text=label, command=cmd,
-                style=role + ".TButton", cursor="hand2",
-            )
-            btn.grid(row=0, column=col, sticky="ew", padx=3, pady=2)
+        def button(parent, label, command, column, role="Quiet", icon=None, **kwargs):
+            if icon:
+                kwargs.update(control_icon(parent, icon, role))
+            btn = ttk.Button(parent, text=label, command=command,
+                             style=role + ".TButton", cursor="hand2", **kwargs)
+            btn.grid(row=0, column=column, sticky="ew", padx=3, pady=2)
             return btn
 
         self.start_buttons = [
-            button("打开截图检查", self.select_file, 0, 0, C.SECONDARY_SOFT, C.INK),
-            button(
-                "只读检查窗口",
-                lambda: self.begin("preview"),
-                0,
-                1,
-                C.SECONDARY_SOFT,
-                C.INK,
-            ),
-            button("只计时", lambda: self.begin("timer"), 0, 2, C.SECONDARY_SOFT, C.INK),
-            button("开始参战", self.confirm, 1, 0, C.ACCENT, C.WHITE),
-            button(
-                "只监测验证", lambda: self.begin("watch"), 0, 3, C.SECONDARY_SOFT, C.INK
-            ),
+            button(quick, "打开截图检查", self.select_file, 0, icon="camera"),
+            button(quick, "只读检查窗口", lambda: self.begin("preview"), 1, icon="window"),
+            button(quick, "只计时", lambda: self.begin("timer"), 2, icon="timer"),
+            ttk.Button(rescue_actions, text="开始参战", command=self.confirm,
+                       style="Primary.TButton", cursor="hand2",
+                       **control_icon(rescue_actions, "play", "Primary")),
+            button(quick, "只监测验证", lambda: self.begin("watch"), 3, icon="shield"),
         ]
-        from tkinter import ttk
-        check_button = ttk.Button(connection, text="檢查環境",
-                                  command=lambda: self.begin("diagnose"))
+        self.start_buttons[3].grid(row=0, column=1, sticky="e")
+        check_button = ttk.Button(connection, text="檢查環境", style="Quiet.TButton",
+                                  command=lambda: self.begin("diagnose"),
+                                  **control_icon(connection, "monitor"))
         check_button.pack(side="right")
         self.controls.append(check_button)
-        self.pause_btn = button("暂停", self.toggle_pause, 1, 1, C.SECONDARY, C.WHITE)
-        self.safe_btn = button("安全停止", self.safe_stop, 1, 2, C.WARNING, C.WARNING_TEXT)
-        button("立即停止  F8", self.stop_now, 1, 3, C.DANGER, C.WHITE)
+        self.pause_btn = button(actions, "暂停", self.toggle_pause, 1, "Secondary", "pause")
+        self.safe_btn = button(actions, "安全停止", self.safe_stop, 2, "Warning", "shield")
+        self.stop_keycap = stop_keycap(root)
+        button(actions, "■  立即停止", self.stop_now, 3, "Danger",
+               image=self.stop_keycap, compound="right")
         self.pause_btn.configure(state="disabled")
         self.safe_btn.configure(state="disabled")
         self.banner = tk.Label(
@@ -550,34 +566,12 @@ class Desk(ConsoleViews):
             justify="left",
         )
 
-        summary = tk.Frame(control, bg=C.BG)
-        summary.pack(fill="x", padx=16, pady=(7, 4))
-        tk.Label(
-            summary,
-            text="最近动作",
-            bg=C.BG,
-            fg=C.SECONDARY,
-            font=(FONT_FAMILY, 10, "bold"),
-        ).pack(side="left")
-        tk.Label(
-            summary, textvariable=self.wait_label, bg=C.BG, fg=C.ACCENT
-        ).pack(side="right")
-        self.log = tk.Text(
-            control,
-            wrap="word",
-            width=62,
-            height=4,
-            bg=C.SURFACE,
-            fg=C.INK,
-            insertbackground=C.INK,
-            selectbackground=C.ACCENT_SOFT,
-            selectforeground=C.INK,
-            padx=11,
-            pady=7,
-            bd=0,
-            font=font,
-        )
-        self.log.pack(fill="both", expand=True, padx=17, pady=(0, 4))
+        summary, recent = card("最近動作", "list", stacked=True)
+        summary.pack(fill="both", expand=True, padx=12, pady=(0, 4))
+        ttk.Label(summary, textvariable=self.wait_label, style="RaidCardBody.TLabel",
+                  font=(FONT_FAMILY, 9)).grid(row=0, column=1, sticky="e", padx=5)
+        self.recent_actions = RecentActions(recent)
+        self.recent_actions.pack(fill="both", expand=True)
         self.switch_mode()
         self.append("出现验证时会停止并响铃。F8 或手动休息可取消自动继续。", "info")
         self.settings_action("load")
@@ -589,7 +583,7 @@ class Desk(ConsoleViews):
             font=(FONT_FAMILY, 9),
             wraplength=565,
         ).pack(side="bottom", pady=(1, 7))
-        self.banner.pack(side="bottom", fill="x", padx=19, pady=(6, 3))
+        self.banner.pack(side="bottom", fill="x", padx=19, pady=(2, 1))
         actions.pack(side="bottom", fill="x", padx=16, pady=(3, 0))
         # Pack the flexible notebook last so the global stop button stays visible.
         self.tabs.pack(fill="both", expand=True, padx=4, pady=(5, 0))
@@ -598,7 +592,6 @@ class Desk(ConsoleViews):
 
     def toggle_theme(self):
         from tkinter import ttk
-        from PIL import ImageTk
         from desk_presets import configure_styles
         from desk_theme import LIGHT
 
@@ -611,19 +604,8 @@ class Desk(ConsoleViews):
         self.theme_button.configure(text="亮色模式" if self.theme_mode == "dark" else "暗色模式")
         for tag, color in (("warn", C.WARNING_TEXT), ("error", C.DANGER_TEXT), ("mark", C.ACCENT_DARK)):
             self.history.tag_configure(tag, foreground=color)
-        if self.mascot_label:
-            try:
-                asset = "raid-mascot-dark.png" if self.theme_mode == "dark" else "raid-mascot-ui.png"
-                with Image.open(Path(__file__).resolve().parent / "assets" / asset) as art:
-                    large, small = art.convert("RGBA"), art.convert("RGBA")
-                large.thumbnail((138, 198), Image.Resampling.LANCZOS)
-                small.thumbnail((90, 128), Image.Resampling.LANCZOS)
-                self.mascot = ImageTk.PhotoImage(large, master=self.root)
-                self.mascot_small = ImageTk.PhotoImage(small, master=self.root)
-                narrow = int(self.mascot_label.grid_info()["row"]) == 2
-                self.mascot_label.configure(image=self.mascot_small if narrow else self.mascot)
-            except (OSError, ValueError):
-                pass
+        self.mascot_panel.set_mode(self.theme_mode)
+        self.recent_actions.refresh()
         set_titlebar_mode(self.root, self.theme_mode)
         try:
             save_mode(self.theme_mode)
@@ -687,12 +669,7 @@ class Desk(ConsoleViews):
                 level = "warn"
         row = self.runtime.emit(msg, level)
         self.runtime.note_action(row)
-        self.log.config(state="normal")
-        self.log.insert("end", trad(log_line(row)))
-        if int(self.log.index("end-1c").split(".")[0]) > 20:
-            self.log.delete("1.0", "2.0")
-        self.log.see("end")
-        self.log.config(state="disabled")
+        self.recent_actions.append(row)
         if self.tabs.index("current") == 1 and not self.repaint_pending:
             self.repaint_pending = True
             self.root.after_idle(self.redraw_logs)
@@ -705,7 +682,9 @@ class Desk(ConsoleViews):
         if not self.running_cdp or self.preset_running or self.runtime.stop_requested or self.alert:
             return
         paused = self.runtime.set_paused(not self.runtime.paused)
-        self.pause_btn.configure(text=trad("继续" if paused else "暂停"))
+        self.pause_btn.configure(text=trad("继续" if paused else "暂停"),
+                                 **control_icon(self.pause_btn, "play" if paused else "pause",
+                                                "Secondary"))
         self.report(
             "已请求暂停，选下一间房前生效" if paused else "已请求继续，复查后选房"
         )
@@ -766,6 +745,10 @@ class Desk(ConsoleViews):
         else:
             phase = "已停止" if rt.finished_at else "就绪"
         self.phase.set(phase)
+        portrait_status = "stopped" if self.alert or rt.stop_requested else (
+            "running" if self.thread else "stopped" if rt.finished_at else "idle"
+        )
+        self.mascot_panel.set_status(portrait_status)
         self.phase_badge.configure(bg=C.DANGER_DARK if self.alert else C.SUCCESS,
                                    fg=C.WHITE if self.alert else C.SUCCESS_TEXT)
         if waiting and self.thread:
@@ -896,7 +879,8 @@ class Desk(ConsoleViews):
             "rules": rules,
             "protections": protections,
         })
-        self.pause_btn.configure(text=trad("暂停"))
+        self.pause_btn.configure(text=trad("暂停"),
+                                 **control_icon(self.pause_btn, "pause", "Secondary"))
         self.thread = threading.Thread(
             target=self.worker, args=(kind, opts, path), daemon=True
         )
@@ -1086,7 +1070,8 @@ class Desk(ConsoleViews):
                 self.preset_running = False
                 if self.runtime.running:
                     self.runtime.session_finish()
-                self.pause_btn.configure(text=trad("暂停"))
+                self.pause_btn.configure(text=trad("暂停"),
+                                 **control_icon(self.pause_btn, "pause", "Secondary"))
                 self.lock(self.clock.left() > 0)
                 if safe and self.notify_popup.get():
                     from tkinter import messagebox

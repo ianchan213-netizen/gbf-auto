@@ -34,14 +34,14 @@ class Palette:
 
 LIGHT = {k: v for k, v in vars(Palette).items() if k.isupper()}
 DARK = dict(
-    BG="#171c24", SURFACE="#222a35", INK="#e8edf5", MUTED="#a7b5c7",
-    LINE="#394657", HEADER="#202936", HEADER_TEXT="#e8edf5", HEADER_MUTED="#a7b5c7",
-    ACCENT="#2585e8", ACCENT_DARK="#83baff", ACCENT_HOVER="#1c6fc4", ACCENT_SOFT="#263c56",
-    SECONDARY="#385573", SECONDARY_SOFT="#303c4b", WARNING="#463a27",
-    WARNING_TEXT="#f2ce91", DANGER="#b53638", DANGER_DARK="#922a2d",
-    HOVER="#35465a", WHITE="#ffffff", BORDER="#506178", SUCCESS="#213d35",
-    SUCCESS_TEXT="#91d9b1", DANGER_SOFT="#44292e", DANGER_BORDER="#98565c",
-    DANGER_TEXT="#ffaaa6", WARNING_BORDER="#79623e", WARNING_HOVER="#58472e",
+    BG="#050b23", SURFACE="#080e29", INK="#f3f2f9", MUTED="#a8aed5",
+    LINE="#2e355d", HEADER="#090f2b", HEADER_TEXT="#f3f2f9", HEADER_MUTED="#b7bfdf",
+    ACCENT="#76d9ff", ACCENT_DARK="#b3edff", ACCENT_HOVER="#a6e9ff", ACCENT_SOFT="#253357",
+    SECONDARY="#3e2d85", SECONDARY_SOFT="#171d40", WARNING="#231e36",
+    WARNING_TEXT="#ffe0a1", DANGER="#820e3a", DANGER_DARK="#b0194a",
+    HOVER="#282d57", WHITE="#ffffff", BORDER="#8587bb", SUCCESS="#16362c",
+    SUCCESS_TEXT="#8df0b9", DANGER_SOFT="#4e1937", DANGER_BORDER="#ff91a7",
+    DANGER_TEXT="#ffc5d2", WARNING_BORDER="#e9b968", WARNING_HOVER="#43334a",
 )
 CURRENT_MODE = "light"
 
@@ -137,43 +137,110 @@ def set_titlebar_mode(root, mode):
 FONT_FAMILY = "Microsoft JhengHei UI"
 
 
-def rounded_elements(style):
-    """Create scalable, rounded ttk surfaces with consistent borders."""
-    from PIL import Image, ImageDraw, ImageTk
+def beveled_elements(style, buttons):
+    """Draw stretchable ttk surfaces with clipped corners and focus states."""
+    from PIL import Image, ImageColor, ImageDraw, ImageTk
     c = Palette
     images = []
-    def tile(fill, outline, inset=2):
-        im = Image.new("RGBA", (40, 36))
+
+    def tile(fill, outline, ornate=False):
+        width, height = 42, 36
+        points = [(9, 1), (32, 1), (40, 9), (40, 26),
+                  (32, 34), (9, 34), (1, 26), (1, 9)]
+        mask = Image.new("L", (width, height))
+        ImageDraw.Draw(mask).polygon(points, fill=255)
+        im = Image.new("RGBA", (width, height))
         draw = ImageDraw.Draw(im)
-        draw.rounded_rectangle((inset, 1, 39-inset, 34), radius=9,
-                               fill=fill, outline=outline, width=2)
-        photo = ImageTk.PhotoImage(im)
+        rgb = ImageColor.getrgb(fill)
+        for y in range(height):
+            edge = (1 - y / height) ** 2
+            light = (0.18 if ornate else 0.07) * edge
+            tone = tuple(round(value + (255 - value) * light) for value in rgb)
+            draw.line((0, y, width, y), fill=tone)
+        im.putalpha(mask)
+        draw.line(points + [points[0]], fill=outline, width=2)
+        inner = [(10, 4), (31, 4), (37, 10), (37, 25),
+                 (31, 31), (10, 31), (4, 25), (4, 10), (10, 4)]
+        shade = ImageColor.getrgb(outline)
+        inset = tuple(round(a * .48 + b * .52) for a, b in zip(shade, rgb))
+        draw.line(inner, fill=inset, width=1)
+        if ornate:
+            draw.line([(4, 12), (4, 9), (9, 4), (13, 4)], fill=outline)
+            draw.line([(30, 31), (33, 31), (37, 26), (37, 23)], fill=outline)
+            if fill in (c.ACCENT, c.ACCENT_HOVER):
+                draw.polygon([(33, 4), (36, 1), (39, 4), (36, 7)],
+                             fill=c.WHITE, outline=outline)
+        photo = ImageTk.PhotoImage(im, master=style.master)
         images.append(photo)
         return photo
+
     normal = tile(c.SECONDARY_SOFT, c.BORDER)
-    selected = tile(c.SURFACE, c.ACCENT)
+    selected = tile(c.SECONDARY, "#ae9bf4") if CURRENT_MODE == "dark" else tile(c.SURFACE, c.ACCENT)
     hover = tile(c.ACCENT_SOFT, c.BORDER)
     style.element_create("Raid.Tab", "image", normal, ("selected", selected),
-                         ("active", hover), border=12, sticky="nsew")
+                         ("active", hover), border=11, sticky="nsew")
     style.layout("TNotebook.Tab", [("Raid.Tab", {"sticky": "nsew", "children": [
         ("Notebook.padding", {"sticky": "nsew", "children": [
             ("Notebook.label", {"sticky": "nsew"})]})]})])
-    for name, fill, border, active in (
-        ("Primary", c.ACCENT, c.ACCENT_HOVER, c.ACCENT_HOVER),
-        ("Secondary", c.SECONDARY, c.SECONDARY, "#29445f"),
-        ("Quiet", c.SECONDARY_SOFT, c.BORDER, c.HOVER),
-        ("Warning", c.WARNING, c.WARNING_BORDER, c.WARNING_HOVER),
-        ("Danger", c.DANGER_SOFT, c.DANGER_BORDER, c.DANGER_SOFT),
-    ):
-        base = tile(fill, border)
-        hot = tile(active, border)
-        disabled = tile(c.SECONDARY_SOFT, c.LINE)
+    badge = tile(c.SECONDARY, "#9d8bd4" if CURRENT_MODE == "dark" else c.BORDER, ornate=True)
+    style.element_create("Raid.Badge", "image", badge, border=11, sticky="nsew")
+    style.layout("RaidBadge.TLabel", [("Raid.Badge", {"sticky": "nsew", "children": [
+        ("Label.padding", {"sticky": "nsew", "children": [
+            ("Label.label", {"sticky": ""})]})]})])
+    for name, (fill, _, border, active) in buttons.items():
+        ornate = name != "Quiet"
+        base = tile(fill, border, ornate)
+        hot = tile(active, border, ornate)
+        focus = tile(fill, c.ACCENT_DARK)
+        disabled = (tile(fill, border, ornate) if name == "Warning"
+                    else tile(c.SECONDARY_SOFT, c.LINE))
         element = "Raid." + name
         style.element_create(element, "image", base, ("disabled", disabled),
-                             ("pressed", hot), ("active", hot), border=12, sticky="nsew")
-        style.layout(name + ".TButton", [(element, {"sticky": "nsew", "children": [
+                             ("pressed", hot), ("focus", focus), ("active", hot),
+                             border=11, sticky="nsew")
+        layout = [(element, {"sticky": "nsew", "children": [
             ("Button.padding", {"sticky": "nsew", "children": [
-                ("Button.label", {"sticky": "nsew"})]})]})])
+                ("Button.label", {"sticky": ""})]})]})]
+        style.layout(name + ".TButton", layout)
+        if name == "Quiet":
+            style.layout("TButton", layout)
+    for name, border in (("RaidShell", c.BORDER), ("RaidActivity", c.LINE)):
+        im = Image.new("RGBA", (24, 24))
+        ImageDraw.Draw(im).rounded_rectangle((0, 0, 23, 23), radius=6,
+                                             fill=c.SURFACE, outline=border, width=1)
+        photo = ImageTk.PhotoImage(im, master=style.master)
+        images.append(photo)
+        style.element_create(name, "image", photo, border=8, sticky="nsew")
+        style.layout(name + ".TFrame", [(name, {"sticky": "nsew"})])
+    for base in ("Radiobutton", "Checkbutton"):
+        def indicator(selected=False, disabled=False):
+            im = Image.new("RGBA", (23, 19))
+            draw = ImageDraw.Draw(im)
+            border = c.LINE if disabled else c.BORDER
+            green = "#7deb91" if CURRENT_MODE == "dark" else "#3f9e56"
+            if base == "Radiobutton":
+                draw.ellipse((2, 2, 16, 16), outline=green if selected and not disabled else border, width=2)
+                if selected:
+                    draw.ellipse((6, 6, 12, 12), fill=c.MUTED if disabled else green)
+            else:
+                draw.rounded_rectangle((2, 2, 16, 16), radius=3, outline=border, width=2,
+                                       fill=green if selected and not disabled else None)
+                if selected:
+                    draw.line([(5, 9), (8, 12), (13, 6)], fill=c.MUTED if disabled else "#12283a",
+                              width=2, joint="curve")
+            photo = ImageTk.PhotoImage(im, master=style.master)
+            images.append(photo)
+            return photo
+
+        element = "Raid." + base
+        style.element_create(element, "image", indicator(),
+                             ("disabled", "selected", indicator(True, True)),
+                             ("disabled", indicator(False, True)),
+                             ("selected", indicator(True)))
+        style.layout("T" + base, [(base + ".padding", {"sticky": "nsew", "children": [
+            (element, {"side": "left", "sticky": ""}),
+            (base + ".focus", {"side": "left", "sticky": "w", "children": [
+                (base + ".label", {"sticky": "nsew"})]})]})])
     if not hasattr(style.master, "_raid_images"):
         style.master._raid_images = {}
     style.master._raid_images[style.theme_use()] = images
@@ -207,6 +274,17 @@ def apply_theme(style, font):
         style.map(widget, background=[("active", c.ACCENT_SOFT)],
                   foreground=[("disabled", c.MUTED)])
     style.configure("Panel.TCheckbutton", background=c.BG)
+    style.configure("Panel.TRadiobutton", background=c.BG)
+    style.configure("RaidActivity.Vertical.TScrollbar", background=c.BORDER,
+                    troughcolor=c.SURFACE, arrowcolor=c.BORDER,
+                    bordercolor=c.LINE, lightcolor=c.LINE, darkcolor=c.LINE,
+                    arrowsize=10, width=10)
+    style.map("RaidActivity.Vertical.TScrollbar", background=[("active", c.ACCENT_SOFT)])
+    style.configure("RaidBadge.TLabel", foreground=c.WHITE, background=c.SURFACE,
+                    padding=(9, 6), font=(FONT_FAMILY, 12, "bold"))
+    style.configure("RaidCardBody.TFrame", background=c.SURFACE)
+    style.configure("RaidCardBody.TLabel", background=c.SURFACE, foreground=c.INK)
+    style.configure("RaidCard.TRadiobutton", background=c.SURFACE)
     style.configure("TButton", padding=(9, 6), background=c.SECONDARY_SOFT,
                     foreground=c.INK, bordercolor=c.LINE)
     style.map("TButton", background=[("active", c.HOVER), ("pressed", c.LINE)],
@@ -218,20 +296,139 @@ def apply_theme(style, font):
               foreground=[("selected", c.ACCENT_DARK), ("active", c.ACCENT_DARK)])
     style.configure("TSeparator", background=c.LINE)
 
-    for name, bg, fg, hover in (
-        ("Primary", c.ACCENT, c.WHITE, c.ACCENT_DARK),
-        ("Secondary", c.SECONDARY, c.WHITE, c.HEADER),
-        ("Quiet", c.SECONDARY_SOFT, c.INK, c.HOVER),
-        ("Warning", c.WARNING, c.WARNING_TEXT, "#f0d9ad"),
-        ("Danger", c.DANGER, c.WHITE, c.DANGER_DARK),
-    ):
+    dark = CURRENT_MODE == "dark"
+    buttons = {
+        "Primary": (c.ACCENT, "#12233f" if dark else c.WHITE,
+                    c.ACCENT_DARK, c.ACCENT_HOVER),
+        "Secondary": (c.SECONDARY, c.WHITE, "#a999df" if dark else c.BORDER, c.HOVER),
+        "Quiet": (c.SECONDARY_SOFT, c.INK, c.BORDER, c.HOVER),
+        "Warning": (c.WARNING, c.WARNING_TEXT, c.WARNING_BORDER, c.WARNING_HOVER),
+        "Danger": (c.DANGER, c.WHITE, c.DANGER_BORDER, c.DANGER_DARK),
+    }
+    style.configure("TLabelframe", background=c.BG, bordercolor=c.LINE,
+                    lightcolor=c.LINE, darkcolor=c.LINE)
+    style.configure("TLabelframe.Label", background=c.BG, foreground=c.ACCENT_DARK,
+                    font=(FONT_FAMILY, 10, "bold"))
+    if dark:
+        style.map("TNotebook.Tab", foreground=[("selected", c.WHITE), ("active", c.ACCENT_DARK)])
+    for name, (bg, fg, border, _) in buttons.items():
         button = name + ".TButton"
-        style.configure(button, background=bg, foreground=fg, padding=(10, 4),
-                        bordercolor=bg, font=(FONT_FAMILY, 11, "bold"))
+        style.configure(button, background=c.SURFACE, foreground=fg, padding=(10, 4),
+                        bordercolor=border, font=(FONT_FAMILY, 11, "bold"))
         style.map(button, foreground=[("disabled", c.MUTED), ("!disabled", fg)])
-    style.configure("Warning.TButton", foreground=c.WARNING_TEXT)
-    style.map("Warning.TButton", foreground=[("disabled", c.MUTED), ("!disabled", c.WARNING_TEXT)])
-    style.configure("Danger.TButton", foreground=c.DANGER_TEXT)
-    style.map("Danger.TButton", foreground=[("disabled", c.MUTED), ("!disabled", c.DANGER_TEXT)])
-    rounded_elements(style)
+    beveled_elements(style, buttons)
     root._raid_themes.add(theme_name)
+
+
+
+def control_icon(widget, name, role="Quiet"):
+    """Rasterize small line icons so glyphs render consistently on Windows."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageTk
+
+    root = widget.winfo_toplevel()
+    cache = root.__dict__.setdefault("_raid_icons", {})
+    key = name, role
+    if key not in cache:
+        color = {"Primary": "#142945", "Warning": "#ffdb94", "LogInfo": "#a7b5fb",
+                 "LogSuccess": "#62e99a", "LogWarn": "#ecc47d",
+                 "LogError": "#ff9ab3"}.get(role, "#f5f2ff")
+        variants = []
+        for ink in (color, "#a9b3d5"):
+            image = Image.new("RGBA", (24, 24))
+            draw = ImageDraw.Draw(image)
+
+            def line(*points):
+                draw.line(points, fill=ink, width=2, joint="curve")
+
+            match name:
+                case "play":
+                    draw.polygon([(7, 3), (21, 12), (7, 21)], fill=ink)
+                case "pause":
+                    draw.rectangle((5, 3, 9, 20), fill=ink)
+                    draw.rectangle((15, 3, 19, 20), fill=ink)
+                case "shield":
+                    line((12, 2), (21, 6), (19, 15), (12, 21), (5, 15), (3, 6), (12, 2))
+                    line((8, 11), (11, 14), (16, 9))
+                case "loop":
+                    draw.arc((3, 3, 21, 21), 194, 338, fill=ink, width=2)
+                    draw.arc((3, 3, 21, 21), 14, 158, fill=ink, width=2)
+                    line((15, 8), (21, 8), (21, 3))
+                    line((9, 16), (3, 16), (3, 21))
+                case "camera":
+                    line((2, 19), (2, 8), (7, 8), (9, 5), (15, 5), (17, 8),
+                         (22, 8), (22, 19), (2, 19))
+                    draw.ellipse((8, 9, 16, 17), outline=ink, width=2)
+                case "window" | "monitor":
+                    draw.rounded_rectangle((2, 4, 21, 18), radius=2, outline=ink, width=2)
+                    if name == "window":
+                        line((3, 8), (20, 8))
+                        line((14, 15), (17, 15))
+                    else:
+                        line((12, 18), (12, 21))
+                        line((7, 21), (17, 21))
+                case "timer":
+                    draw.ellipse((4, 6, 20, 22), outline=ink, width=2)
+                    line((9, 2), (15, 2))
+                    line((12, 2), (12, 6))
+                    line((12, 10), (12, 15), (15, 15))
+                case "cup":
+                    draw.arc((14, 7, 22, 17), 267, 91, fill=ink, width=2)
+                    line((4, 7), (17, 7), (16, 16), (13, 19), (8, 19), (5, 16), (4, 7))
+                    line((2, 22), (21, 22))
+                    line((10, 1), (11, 3))
+                case "globe":
+                    draw.ellipse((3, 3, 21, 21), outline=ink, width=2)
+                    draw.ellipse((8, 3, 16, 21), outline=ink, width=2)
+                    line((4, 12), (20, 12))
+                case "save":
+                    line((3, 3), (18, 3), (21, 7), (21, 21), (3, 21), (3, 3))
+                    line((7, 4), (7, 9), (16, 9), (16, 4))
+                    line((7, 20), (7, 13), (17, 13), (17, 20))
+                case "gear":
+                    draw.ellipse((5, 5, 19, 19), outline=ink, width=3)
+                    draw.ellipse((9, 9, 15, 15), outline=ink, width=2)
+                    line((12, 1), (12, 6))
+                    line((12, 18), (12, 23))
+                    line((1, 12), (6, 12))
+                    line((18, 12), (23, 12))
+                case "rescue":
+                    draw.ellipse((2, 2, 22, 22), outline=ink, width=2)
+                    draw.ellipse((7, 7, 17, 17), outline=ink, width=2)
+                    for x, y, x2, y2 in ((5, 5, 8, 8), (19, 5, 16, 8), (5, 19, 8, 16), (19, 19, 16, 16)):
+                        line((x, y), (x2, y2))
+                case "bolt":
+                    draw.polygon([(13, 2), (4, 14), (10, 14), (8, 22),
+                                  (20, 10), (13, 10), (16, 2)], fill=ink)
+                case "list":
+                    for y in (5, 12, 19):
+                        draw.ellipse((2, y-1, 5, y+2), fill=ink)
+                        line((8, y), (22, y))
+                case "info" | "ok" | "alert":
+                    draw.ellipse((2, 2, 22, 22), outline=ink, width=2)
+                    if name == "ok":
+                        line((6, 12), (10, 16), (18, 8))
+                    else:
+                        line((12, 10), (12, 15 if name == "alert" else 17))
+                        dot = 18 if name == "alert" else 7
+                        draw.ellipse((11, dot-1, 13, dot+1), fill=ink)
+                case _:
+                    raise ValueError(f"Unknown Raid Desk icon: {name}")
+            silhouette = Image.new("RGBA", image.size, "#18203d")
+            silhouette.putalpha(image.getchannel("A").filter(ImageFilter.MaxFilter(3)))
+            silhouette.alpha_composite(image)
+            side = 19 if role == "Badge" else 17
+            variants.append(ImageTk.PhotoImage(
+                silhouette.resize((side, side), Image.Resampling.LANCZOS), master=root))
+        cache[key] = variants
+    normal, disabled = cache[key]
+    return {"image": (normal, "disabled", disabled), "compound": "left"}
+
+
+def stop_keycap(root):
+    from PIL import Image, ImageDraw, ImageTk
+
+    image = Image.new("RGBA", (30, 20))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((1, 1, 28, 18), radius=4, outline="#ffccd6", width=1)
+    draw.text((15, 10), "F8", fill="#ffffff", anchor="mm")
+    return ImageTk.PhotoImage(image, master=root)

@@ -1,5 +1,5 @@
 """Native Raid Desk editor for CDP presets and one-cycle mode."""
-from desk_theme import Palette as C, FONT_FAMILY
+from desk_theme import Palette as C, FONT_FAMILY, control_icon
 from desk_language import DisplayVar, trad
 import json
 import os
@@ -182,28 +182,30 @@ class PresetEditor:
             row.destroy()
         ttk.Button(row, text="刪除", command=remove, width=5).pack(side="left", padx=5)
 
-    def build_actions(self, parent):
+    def build_actions(self, frame):
         from tkinter import ttk
-        frame = ttk.LabelFrame(parent, text="单次 / 循环流程", padding=10)
-        frame.pack(fill="x", padx=16, pady=(0, 8))
         frame.columnconfigure(1, weight=1)
-        ttk.Label(frame, text="循环目标网址").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ttk.Label(frame, text="循環目標網址", style="RaidCardBody.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8))
         entry = ttk.Entry(frame, textvariable=self.url)
         entry.grid(row=0, column=1, sticky="ew")
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 3))
+        buttons = ttk.Frame(frame, style="RaidCardBody.TFrame")
+        buttons.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 1))
         self.desk.controls.append(entry)
-        for label, command in (
-            ("保存设置", self.save),
-            ("执行所选模式", self.start),
-            ("执行一轮", lambda: self.start_cycle("单次撤退")),
-            ("循环执行", lambda: self.start_cycle("循环撤退")),
-        ):
-            button = ttk.Button(buttons, text=label, command=command)
-            button.pack(side="left", padx=(0, 5))
-            if label != "保存设置":
+        for column, (label, command, icon) in enumerate((
+            ("保存设置", self.save, "save"),
+            ("执行所选模式", self.start, "play"),
+            ("执行一轮", lambda: self.start_cycle("单次撤退"), "loop"),
+            ("循环执行", lambda: self.start_cycle("循环撤退"), "loop"),
+        )):
+            buttons.columnconfigure(column, weight=1)
+            role = "Primary" if column == 3 else "Quiet"
+            button = ttk.Button(buttons, text=label, command=command, style=role + ".TButton",
+                                **control_icon(buttons, icon, role))
+            button.grid(row=0, column=column, sticky="ew", padx=(0, 4))
+            if column > 0:
                 self.desk.controls.append(button)
-        ttk.Label(frame, textvariable=self.note, wraplength=520).grid(
+        ttk.Label(frame, textvariable=self.note, style="RaidCardBody.TLabel", wraplength=480).grid(
             row=2, column=0, columnspan=2, sticky="w")
 
     def show(self):

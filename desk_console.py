@@ -1,7 +1,11 @@
 """Local desktop views over the shared bounded runtime."""
 from __future__ import annotations
 
-from desk_theme import Palette as C, FONT_FAMILY
+from collections import deque
+import tkinter as tk
+from tkinter import font as tkfont, ttk
+
+from desk_theme import Palette as C, FONT_FAMILY, control_icon
 from desk_language import DisplayVar, trad
 
 import json
@@ -106,6 +110,84 @@ def write_settings(path, values):
 
 def log_line(row):
     return f"{row['ts']}   {row['text']}\n"
+
+
+class RecentActions(ttk.Frame):
+    """Read-only, scrollable snapshot of the latest activity."""
+
+    ROWS = 20
+
+    def __init__(self, parent):
+        super().__init__(parent, style="RaidActivity.TFrame", padding=(4, 3))
+        self.rows = deque(maxlen=self.ROWS)
+        self.font = tkfont.Font(root=self, family=FONT_FAMILY, size=10)
+        self.line_height = self.font.metrics("linespace") + 5
+        self.time_end = self.font.measure("00:00:00") + 20
+        self.icon_end = self.time_end + 32
+        self.canvas = tk.Canvas(self, background=C.SURFACE, highlightthickness=0,
+                                borderwidth=0, width=260, height=self.line_height * 4)
+        self.scrollbar = ttk.Scrollbar(self, orient="vertical",
+                                      style="RaidActivity.Vertical.TScrollbar",
+                                      command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.scrollbar.set,
+                              yscrollincrement=self.line_height)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.scrollbar.grid(row=0, column=1, sticky="ns")
+        self.canvas.bind("<Configure>", lambda event: self.refresh())
+        self.canvas.bind("<MouseWheel>", self.scroll_wheel)
+        self.icons = {
+            level: control_icon(self, name, role)["image"][0]
+            for level, name, role in (
+                ("info", "info", "LogInfo"), ("ok", "ok", "LogSuccess"),
+                ("warn", "alert", "LogWarn"), ("error", "alert", "LogError"),
+                ("mark", "gear", "LogInfo"),
+            )
+        }
+
+    def scroll_wheel(self, event):
+        self.canvas.yview_scroll(-int(event.delta / 120), "units")
+        return "break"
+
+    def append(self, row):
+        self.rows.appendleft(row)
+        self.refresh()
+        self.canvas.yview_moveto(0)
+
+    def refresh(self):
+        canvas = self.canvas
+        width = canvas.winfo_width()
+        if width <= self.icon_end + 24:
+            return
+        height = self.line_height * len(self.rows)
+        canvas.configure(background=C.SURFACE, scrollregion=(0, 0, width, height))
+        canvas.delete("all")
+        for boundary in (self.time_end, self.icon_end):
+            canvas.create_line(boundary, 0, boundary, height, fill=C.LINE)
+        body_start = self.icon_end + 8
+        available = width - body_start - 8
+        for i, row in enumerate(self.rows):
+            top = i * self.line_height
+            middle = top + self.line_height // 2
+            canvas.create_line(2, top + self.line_height, width - 2, top + self.line_height, fill=C.LINE)
+            canvas.create_text(self.time_end / 2, middle, text=row["ts"], fill=C.INK, font=self.font)
+            level = row["level"]
+            if level == "info" and ("已連線" in row["text"] or "已连接" in row["text"]):
+                level = "ok"
+            canvas.create_image((self.time_end + self.icon_end) / 2, middle,
+                                image=self.icons.get(level, self.icons["info"]))
+            message = " ".join(trad(row["text"]).splitlines())
+            if self.font.measure(message) > available:
+                lo, hi = 0, len(message)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if self.font.measure(message[:mid] + "…") <= available:
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                message = message[:lo] + "…"
+            canvas.create_text(body_start, middle, text=message, anchor="w", fill=C.INK, font=self.font)
 
 
 class ConsoleViews:
