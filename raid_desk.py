@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from desk_theme import Palette as C, FONT_FAMILY
-from desk_theme import (apply_theme, set_palette, load_mode, save_mode,
+from desk_theme import (apply_theme, set_palette, load_appearance, save_appearance,
                         recolor_widgets, set_titlebar_mode, control_icon, stop_keycap,
-                        configure_ui_fonts, load_ui_fonts)
+                        configure_ui_fonts, load_ui_fonts, decorate_header)
 from desk_language import DisplayVar, trad, localize_widgets
 import argparse
 import ctypes
 import math
 import os
 import queue
+from random import choice
 import sys
 import threading
 import time
@@ -147,6 +148,7 @@ def mmss(seconds):
 
 
 APP_VERSION = "5.2.1"
+MASCOT_LABELS = {"random": "隨機", "dragon": "龍娘", "cat": "貓耳娘", "whale": "鯨魚娘"}
 
 
 class Desk(ConsoleViews):
@@ -155,7 +157,8 @@ class Desk(ConsoleViews):
         from tkinter import ttk
 
         self.root = root
-        self.theme_mode = load_mode()
+        appearance = load_appearance()
+        self.theme_mode = "light" if appearance.get("mode") == "light" else "dark"
         set_palette(self.theme_mode)
         root.title(f"GBF / 救援助手 v{APP_VERSION}")
         root.configure(bg=C.BG)
@@ -211,6 +214,7 @@ class Desk(ConsoleViews):
         root.after_idle(lambda: set_titlebar_mode(root, self.theme_mode))
         header = tk.Frame(root, bg=C.HEADER, padx=18, pady=5)
         header.pack(fill="x")
+        self.redraw_header = decorate_header(header)
         title_group = tk.Frame(header, bg=C.HEADER)
         title_group.grid(row=0, column=0, sticky="w")
         tk.Label(title_group, text="Raid Desk", font=(FONT_FAMILY, 23, "bold"),
@@ -248,6 +252,7 @@ class Desk(ConsoleViews):
         )
         timer_label = tk.Label(header, textvariable=self.label, bg=C.HEADER, fg=C.HEADER_MUTED)
         self.controls = []
+        ttk.Separator(root).pack(fill="x", padx=12, pady=(0, 4))
         self.tabs = ttk.Notebook(root)
         control, history, settings, help_view = [
             tk.Frame(self.tabs, bg=C.BG) for _ in range(4)
@@ -265,12 +270,12 @@ class Desk(ConsoleViews):
         from desk_rules import RulesView
         self.rules_tab = tk.Frame(self.tabs, bg=C.BG)
         self.tabs.add(self.rules_tab, text="運行規則")
-        self.rules_view = RulesView(self.rules_tab, self.simulate_verification)
+        self.rules_view = RulesView(self.rules_tab)
         from desk_presets import PresetEditor
         self.preset_tab = tk.Frame(self.tabs, bg=C.BG)
         self.tabs.add(self.preset_tab, text="救援設置")
         self.preset_editor = PresetEditor(self, self.preset_tab)
-        from desk_mascot import MascotPanel
+        from desk_mascot import MASCOTS, MascotPanel
 
         control.columnconfigure(0, weight=1)
         control.rowconfigure(0, weight=1)
@@ -280,8 +285,25 @@ class Desk(ConsoleViews):
         viewport.configure(yscrollcommand=scrollbar.set)
         body = tk.Frame(viewport, bg=C.BG)
         body_window = viewport.create_window(0, 0, window=body, anchor="nw")
-        self.mascot_panel = MascotPanel(control, self.theme_mode)
-        self.mascot_panel.grid(row=0, column=2, sticky="ns", padx=(3, 13), pady=(9, 4))
+        self.portrait = ttk.Frame(control, style="RaidShell.TFrame", padding=(5, 5))
+        self.portrait.grid(row=0, column=2, sticky="ns", padx=(3, 13), pady=(9, 4))
+        preference = appearance.get("mascot")
+        self.mascot_preference = (
+            preference if isinstance(preference, str) and preference in MASCOTS else "random"
+        )
+        mascot = self.mascot_preference
+        if mascot == "random":
+            mascot = choice(tuple(MASCOTS))
+        self.mascot_panel = MascotPanel(self.portrait, self.theme_mode, mascot=mascot)
+        self.mascot_panel.pack(fill="both", expand=True)
+        picker = ttk.Frame(self.portrait, style="RaidCardBody.TFrame", padding=(7, 5))
+        picker.pack(fill="x")
+        ttk.Label(picker, text="看板娘", style="RaidCardBody.TLabel").pack(side="left", padx=(0, 8))
+        self.mascot_picker = ttk.Combobox(picker, state="readonly", width=11,
+                                         values=tuple(MASCOT_LABELS.values()))
+        self.mascot_picker.set(MASCOT_LABELS[self.mascot_preference])
+        self.mascot_picker.pack(side="left", fill="x", expand=True)
+        self.mascot_picker.bind("<<ComboboxSelected>>", self.select_mascot)
 
         def sync_viewport():
             width, height = viewport.winfo_width(), viewport.winfo_height()
@@ -327,13 +349,13 @@ class Desk(ConsoleViews):
                 return
             layout_mode = mode
             if portrait:
-                self.mascot_panel.grid()
+                self.portrait.grid()
                 subtitle.grid_remove()
                 metric.grid(row=0, column=2, padx=(0, 18))
                 timer_label.grid(row=0, column=3, padx=(0, 5))
                 timer.grid(row=0, column=4, sticky="e")
             else:
-                self.mascot_panel.grid_remove()
+                self.portrait.grid_remove()
                 subtitle.grid(row=1, column=0, sticky="w")
                 metric.grid(row=1, column=1, padx=6)
                 timer_label.grid(row=1, column=4, sticky="e")
@@ -549,11 +571,20 @@ class Desk(ConsoleViews):
                                   **control_icon(connection, "monitor"))
         check_button.pack(side="right")
         self.controls.append(check_button)
-        self.pause_btn = button(actions, "暂停", self.toggle_pause, 1, "Secondary", "pause")
-        self.safe_btn = button(actions, "安全停止", self.safe_stop, 2, "Warning", "shield")
+        self.simulate_btn = button(actions, "模擬驗證碼並停止", self.simulate_verification,
+                                   1, state="disabled")
+        self.pause_btn = button(actions, "暂停", self.toggle_pause, 2, "Secondary", "pause")
+        self.safe_btn = button(actions, "安全停止", self.safe_stop, 3, "Warning", "shield")
         self.stop_keycap = stop_keycap(root)
-        button(actions, "■  立即停止", self.stop_now, 3, "Danger",
+        button(actions, "■  立即停止", self.stop_now, 4, "Danger",
                image=self.stop_keycap, compound="right")
+        def show_simulation_button(event=None):
+            if self.tabs.select() == str(control):
+                self.simulate_btn.grid()
+            else:
+                self.simulate_btn.grid_remove()
+
+        self.tabs.bind("<<NotebookTabChanged>>", show_simulation_button, add="+")
         self.pause_btn.configure(state="disabled")
         self.safe_btn.configure(state="disabled")
         self.banner = tk.Label(
@@ -606,10 +637,26 @@ class Desk(ConsoleViews):
         for tag, color in (("warn", C.WARNING_TEXT), ("error", C.DANGER_TEXT), ("mark", C.ACCENT_DARK)):
             self.history.tag_configure(tag, foreground=color)
         self.mascot_panel.set_mode(self.theme_mode)
+        self.redraw_header()
         self.recent_actions.refresh()
         set_titlebar_mode(self.root, self.theme_mode)
         try:
-            save_mode(self.theme_mode)
+            save_appearance(mode=self.theme_mode)
+        except OSError as exc:
+            self.status.set(f"外觀設定無法儲存 · {exc}")
+
+    def select_mascot(self, event=None):
+        from desk_mascot import MASCOTS
+
+        selected = self.mascot_picker.current()
+        if selected < 0:
+            return
+        preference = tuple(MASCOT_LABELS)[selected]
+        mascot = choice(tuple(MASCOTS)) if preference == "random" else preference
+        self.mascot_panel.set_mascot(mascot)
+        self.mascot_preference = preference
+        try:
+            save_appearance(mascot=preference)
         except OSError as exc:
             self.status.set(f"外觀設定無法儲存 · {exc}")
 
@@ -1129,6 +1176,8 @@ class Desk(ConsoleViews):
             self.status_view.update(self.runtime.snapshot())
         if self.tabs.select() == str(self.rules_tab):
             self.rules_view.update(self.runtime.snapshot())
+        can_simulate = bool(self.thread and self.runtime.running and not self.runtime.stop_requested)
+        self.simulate_btn.state(["!disabled" if can_simulate else "disabled"])
         self.update_summary()
         self.root.after(100, self.tick)
 

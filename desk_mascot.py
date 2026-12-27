@@ -15,6 +15,13 @@ HALO_COLORS = {
     "stopped": ("#e24587", "#ff9bbf"),
 }
 
+# Muzzle locations are normalized to the centered, cropped stop pose.
+MASCOTS = {
+    "dragon": ("sprite", "stop", (-.395, -.35)),
+    "cat": ("cat", "cat-stop", (-.406, -.339)),
+    "whale": ("whale", "whale-stop", (-.389, -.309)),
+}
+
 # The painted arcs are elliptical and slightly off-center. These are their
 # horizontal centers, apexes and radii in the 887 x 1774 source artwork.
 STAR_TRACKS = (
@@ -45,14 +52,33 @@ def star_card(art):
     return Image.alpha_composite(art, warm)
 
 
-def fit_sprite(sprite, size):
+def fit_sprite(sprite, size, *, firing=False):
     width, height = size
-    return ImageOps.contain(sprite, (max(1, round(width * .93)),
-                                    max(1, round(height * .73))),
+    # Reserve enough width for the broadest sprite in each pose. Every
+    # character can then use the same height without stretching the art.
+    widest = 1 if firing else .73
+    target_height = min(height * (.66 if firing else .73), width * .91 / widest)
+    return ImageOps.contain(sprite, (max(1, round(width * .94)),
+                                    max(1, round(target_height))),
                             Image.Resampling.LANCZOS)
 
 
-def halo_mask(size, sprite):
+def stop_position(size, pose_height):
+    """Center a stop pose horizontally and share the idle silhouette's bottom."""
+    width, height = size
+    idle_height = min(height * .73, width * .91 / .73)
+    return width / 2, (height + round(idle_height) - pose_height) / 2
+
+
+def load_sprite(assets, name, alpha_threshold):
+    with Image.open(assets / f"raid-mascot-{name}.png") as source:
+        sprite = source.convert("RGBA")
+    bounds = sprite.getchannel("A").point(
+        lambda alpha: 255 if alpha > alpha_threshold else 0).getbbox()
+    return sprite.crop(bounds) if bounds else sprite
+
+
+def halo_mask(size, sprite, *, accent_enabled=True, firing=False, offset_x=0):
     width = min(size[0], 320)
     height = round(size[1] * width / size[0])
     glow = Image.new("L", (width, height))
@@ -63,16 +89,18 @@ def halo_mask(size, sprite):
     accent = glow.filter(ImageFilter.GaussianBlur(width * .057)).point(
         [round(value * .88) for value in range(256)])
 
-    body = fit_sprite(sprite, glow.size)
+    body = fit_sprite(sprite, glow.size, firing=firing)
     silhouette = Image.new("L", glow.size)
-    silhouette.paste(body.getchannel("A"), ((width - body.width) // 2,
-                                            (height - body.height) // 2))
+    cx, cy = stop_position(glow.size, body.height) if firing else (width / 2, height / 2)
+    left, top = cx - body.width / 2 + width * offset_x, cy - body.height / 2
+    silhouette.paste(body.getchannel("A"), (round(left), round(top)))
     spread = silhouette.filter(ImageFilter.GaussianBlur(width * .060))
     soft_edge = silhouette.filter(ImageFilter.GaussianBlur(width * .029))
     surround = ImageChops.add(
         spread.point([round(value * .54) for value in range(256)]),
         soft_edge.point([round(value * .23) for value in range(256)]))
-    return ImageChops.lighter(accent, surround).resize(size, Image.Resampling.BICUBIC)
+    mask = ImageChops.lighter(accent, surround) if accent_enabled else surround
+    return mask.resize(size, Image.Resampling.BICUBIC)
 
 
 def rim_light(frame, color):
@@ -117,28 +145,19 @@ class MascotPanel(tk.Canvas):
     FLASH_SECONDS = .28
     STAR_TRAVEL_SECONDS = 88
 
-    def __init__(self, parent, mode):
+    def __init__(self, parent, mode, mascot="dragon"):
         super().__init__(parent, width=self.WIDTH, height=220, highlightthickness=0)
-        assets = Path(__file__).with_name("assets")
-        with Image.open(assets / "raid-mascot-starfield.png") as source:
+        self.assets = Path(__file__).with_name("assets")
+        with Image.open(self.assets / "raid-mascot-starfield.png") as source:
             art = source.convert("RGBA")
-        with Image.open(assets / "raid-mascot-sprite.png") as source:
-            sprite = source.convert("RGBA")
-        with Image.open(assets / "raid-mascot-stop.png") as source:
-            stop_sprite = source.convert("RGBA")
-        stop_bounds = stop_sprite.getchannel("A").point(lambda value: 255 if value > 16 else 0).getbbox()
-        self.stop_sprite = stop_sprite.crop(stop_bounds) if stop_bounds else stop_sprite
-        bounds = sprite.getchannel("A").point(lambda alpha: 255 if alpha > 8 else 0).getbbox()
-        self.sprite = sprite.crop(bounds) if bounds else sprite
-        base = star_card(art)
-        shadows = ImageOps.grayscale(base).point(
-            [max(0, min(255, (150 - value) * 4)) for value in range(256)])
-        mask = ImageChops.multiply(halo_mask(base.size, self.sprite), shadows)
-        self.cards = {status: halo_art(base, mask, color)
-                      for status, (color, _) in HALO_COLORS.items()}
+        self.halo_sprite = load_sprite(self.assets, MASCOTS["dragon"][0], 8)
+        self.base_card = star_card(art)
+        self.fitted_base = None
+        self.sky_shadows = None
         self.status = "idle"
         self.size = None
         self.fitted_cards = {}
+        self.fitted_stop_cards = {}
         self.card_photo = None
         self.rig = None
         self.lit_sprites = {}
@@ -164,9 +183,39 @@ class MascotPanel(tk.Canvas):
         self.bind("<Unmap>", self.stop_motion)
         self.bind("<Destroy>", self.stop_motion)
         self.set_mode(mode)
+        self.mascot = None
+        self.set_mascot(mascot)
 
     def set_mode(self, mode):
-        self.configure(background="#050b23" if mode == "dark" else "#e8edf3")
+        from desk_theme import DARK, LIGHT
+        self.configure(background=(DARK if mode == "dark" else LIGHT)["SURFACE"])
+
+    def set_mascot(self, mascot):
+        if mascot == self.mascot:
+            return
+        sprite, stop_sprite, muzzle = MASCOTS[mascot]
+        body = self.halo_sprite if mascot == "dragon" else load_sprite(self.assets, sprite, 8)
+        stop = load_sprite(self.assets, stop_sprite, 16)
+        self.mascot, self.sprite, self.stop_sprite, self.muzzle = mascot, body, stop, muzzle
+        self.idle_offset_x = .05 if mascot == "whale" else 0
+        self.rig = None
+        self.lit_sprites.clear()
+        self.character_frame = None
+        self.stop_photo = None
+        mask_width = min(320, self.base_card.width)
+        mask_size = (mask_width, round(mask_width * self.base_card.height / self.base_card.width))
+        self.idle_mask = halo_mask(mask_size, body, accent_enabled=mascot == "dragon",
+                                   offset_x=self.idle_offset_x)
+        self.stop_mask = halo_mask(mask_size, stop, accent_enabled=False, firing=True)
+        self.fitted_cards.clear()
+        self.fitted_stop_cards.clear()
+        self.update_card()
+        self.show_motion(monotonic() - self.motion_origin)
+
+    def fitted_card(self, mask):
+        mask = mask.resize(self.fitted_base.size, Image.Resampling.BICUBIC)
+        mask = ImageChops.multiply(mask, self.sky_shadows)
+        return halo_art(self.fitted_base, mask, HALO_COLORS[self.status][0]).convert("RGB")
 
     def set_status(self, status):
         if status != self.status:
@@ -180,9 +229,12 @@ class MascotPanel(tk.Canvas):
     def update_card(self):
         if self.size is None:
             return
+        if self.fitted_base is None:
+            self.fitted_base = ImageOps.contain(self.base_card, self.size, Image.Resampling.LANCZOS)
+            self.sky_shadows = ImageOps.grayscale(self.fitted_base).point(
+                [max(0, min(255, (150 - value) * 4)) for value in range(256)])
         if self.status not in self.fitted_cards:
-            fitted = ImageOps.contain(self.cards[self.status], self.size, Image.Resampling.LANCZOS)
-            self.fitted_cards[self.status] = fitted.convert("RGB")
+            self.fitted_cards[self.status] = self.fitted_card(self.idle_mask)
         card = self.fitted_cards[self.status]
         self.card_size = card.size
         if self.card_photo is None:
@@ -202,6 +254,8 @@ class MascotPanel(tk.Canvas):
         if size != self.size:
             self.size = size
             self.fitted_cards.clear()
+            self.fitted_stop_cards.clear()
+            self.fitted_base = None
             self.card_photo = None
             self.rig = None
             self.lit_sprites.clear()
@@ -233,14 +287,18 @@ class MascotPanel(tk.Canvas):
             return
         width, height = self.card_size
         x, y = self.coords(self.picture)
-        card = self.fitted_cards[self.status].copy()
-        self.draw_stars(card, elapsed)
         if self.show_stop_effect(elapsed, x, y, width, height):
+            if self.status not in self.fitted_stop_cards:
+                self.fitted_stop_cards[self.status] = self.fitted_card(self.stop_mask)
+            card = self.fitted_stop_cards[self.status].copy()
+            self.draw_stars(card, elapsed)
             self.card_photo.paste(card)
             return
+        card = self.fitted_cards[self.status].copy()
+        self.draw_stars(card, elapsed)
         if self.rig is None:
             body = fit_sprite(self.sprite, self.card_size)
-            self.rig = MascotRig(body)
+            self.rig = MascotRig(body, self.mascot)
         blink = blink_amount(elapsed)
         blink_stage = round(blink * 8)
         if (self.character_frame is None or blink_stage != self.last_blink_stage
@@ -254,7 +312,8 @@ class MascotPanel(tk.Canvas):
             self.last_blink_stage = blink_stage
         breath = sin(2 * pi * elapsed / 5.8)
         frame = self.character_frame
-        left = round((width - frame.width) / 2 + width * .002 * sin(elapsed * .49))
+        left = round((width - frame.width) / 2 +
+                     width * (self.idle_offset_x + .002 * sin(elapsed * .49)))
         top = round((height - frame.height) / 2 - height * .004 * breath)
         # Tk uploads opaque RGB much faster than a changing transparent sprite.
         card.paste(frame, (left, top), frame)
@@ -271,14 +330,16 @@ class MascotPanel(tk.Canvas):
             return False
 
         if self.stop_photo is None:
-            fit = (max(1, round(width * .89)), max(1, round(height * .66)))
-            pose = ImageOps.contain(self.stop_sprite, fit, Image.Resampling.LANCZOS)
+            pose = fit_sprite(self.stop_sprite, self.card_size, firing=True)
             self.stop_photo = ImageTk.PhotoImage(pose, master=self)
+            self.itemconfigure(self.gunner, image=self.stop_photo)
         recoil = max(0, 1 - age / .23) ** 2
-        cx = x + width * (.03 + .026 * recoil)
-        cy = y + height * (.061 - .015 * recoil)
+        pose_x, pose_y = stop_position((width, height), self.stop_photo.height())
+        cx = x - width / 2 + pose_x + width * .018 * recoil
+        cy = y - height / 2 + pose_y - height * .010 * recoil
         self.coords(self.gunner, cx, cy)
-        self.itemconfigure(self.gunner, image=self.stop_photo, state="normal")
+        if self.itemcget(self.gunner, "state") != "normal":
+            self.itemconfigure(self.gunner, state="normal")
 
         if age >= self.FLASH_SECONDS:
             self.itemconfigure(self.muzzle_flash, state="hidden")
@@ -286,8 +347,8 @@ class MascotPanel(tk.Canvas):
             return True
 
         # The spark originates at the barrel and never crosses the star card edge.
-        muzzle_x = cx - self.stop_photo.width() * .395
-        muzzle_y = cy - self.stop_photo.height() * .35
+        muzzle_x = cx + self.stop_photo.width() * self.muzzle[0]
+        muzzle_y = cy + self.stop_photo.height() * self.muzzle[1]
         outer = min(width * .18, muzzle_x - (x - width / 2 + 3))
         outer = max(1, outer)
         vertical = max(1, width * (.075 - .04 * age / self.FLASH_SECONDS))

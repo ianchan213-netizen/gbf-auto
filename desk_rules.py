@@ -136,7 +136,7 @@ def protection_rules(kind, options, *, backend, minutes, preset=None, cfg=None):
 
 
 class RulesView:
-    def __init__(self, parent, simulate):
+    def __init__(self, parent):
         import tkinter as tk
         from tkinter import ttk
 
@@ -157,9 +157,6 @@ class RulesView:
         scrollbar.pack(side="right", fill="y")
         self.body.configure(yscrollcommand=scrollbar.set)
         self.body.pack(side="left", fill="both", expand=True)
-        self.button = ttk.Button(parent, text=trad("模擬驗證碼並停止"), command=simulate, state="disabled")
-        self.button.pack(anchor="w", padx=16, pady=(12, 4))
-        ttk.Label(parent, text=trad("僅觸發本機停止與提醒，不會修改遊戲頁面。"), wraplength=540).pack(anchor="w", padx=16, pady=(0, 12))
         body_frame.pack(fill="both", expand=True, padx=16)
         self.last = None
 
@@ -168,7 +165,6 @@ class RulesView:
         running = bool(session.get("running"))
         phase = session.get("phase_label") or "閒置"
         self.phase.set(trad(f"目前階段 · {phase}" if running else "上次執行設定" if session.get("started_at") else "目前未執行"))
-        self.button.configure(state="normal" if running and not session.get("stop_requested") else "disabled")
         rows = (snapshot.get("options") or {}).get("rules") or []
         stats = snapshot.get("stats") or {}
         self.idle_line.set(trad(idle_line(stats, running=running)))

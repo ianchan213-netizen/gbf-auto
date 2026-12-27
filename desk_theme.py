@@ -7,27 +7,27 @@ import sys
 
 
 class Palette:
-    BG = "#e8edf3"
-    SURFACE = "#ffffff"
-    INK = "#253447"
-    MUTED = "#53667c"
-    LINE = "#c5d1de"
-    HEADER = "#dfe7f0"
-    HEADER_TEXT = "#253447"
-    HEADER_MUTED = "#53667c"
-    ACCENT = "#0878e8"
-    ACCENT_DARK = "#0864c4"
-    ACCENT_HOVER = "#0864c4"
-    ACCENT_SOFT = "#dceafb"
-    SECONDARY = "#385573"
-    SECONDARY_SOFT = "#e1e8f0"
+    BG = "#e5ebf6"
+    SURFACE = "#f6f8fd"
+    INK = "#162541"
+    MUTED = "#4d5f7c"
+    LINE = "#bcc8dd"
+    HEADER = "#dce5f6"
+    HEADER_TEXT = "#182947"
+    HEADER_MUTED = "#485e7d"
+    ACCENT = "#956029"
+    ACCENT_DARK = "#784815"
+    ACCENT_HOVER = "#7b4b20"
+    ACCENT_SOFT = "#f0e5d2"
+    SECONDARY = "#284466"
+    SECONDARY_SOFT = "#e7edf8"
     WARNING = "#f8e8ca"
     WARNING_TEXT = "#70490e"
     DANGER = "#b53638"
     DANGER_DARK = "#922a2d"
-    HOVER = "#d0deec"
+    HOVER = "#d7e2f4"
     WHITE = "#ffffff"
-    BORDER = "#aabacc"
+    BORDER = "#9b8059"
     SUCCESS = "#dcefe4"
     SUCCESS_TEXT = "#236647"
     DANGER_SOFT = "#fae3e1"
@@ -39,12 +39,12 @@ class Palette:
 
 LIGHT = {k: v for k, v in vars(Palette).items() if k.isupper()}
 DARK = dict(
-    BG="#050b23", SURFACE="#080e29", INK="#f3f2f9", MUTED="#a8aed5",
-    LINE="#2e355d", HEADER="#090f2b", HEADER_TEXT="#f3f2f9", HEADER_MUTED="#b7bfdf",
-    ACCENT="#76d9ff", ACCENT_DARK="#b3edff", ACCENT_HOVER="#a6e9ff", ACCENT_SOFT="#253357",
-    SECONDARY="#3e2d85", SECONDARY_SOFT="#171d40", WARNING="#231e36",
+    BG="#070b1d", SURFACE="#10182f", INK="#f1f4fb", MUTED="#acbad5",
+    LINE="#304060", HEADER="#0b1229", HEADER_TEXT="#fff1db", HEADER_MUTED="#b6c8e3",
+    ACCENT="#f0c67e", ACCENT_DARK="#ffdfa5", ACCENT_HOVER="#ffe2ac", ACCENT_SOFT="#27334d",
+    SECONDARY="#213c61", SECONDARY_SOFT="#172441", WARNING="#302536",
     WARNING_TEXT="#ffe0a1", DANGER="#820e3a", DANGER_DARK="#b0194a",
-    HOVER="#282d57", WHITE="#ffffff", BORDER="#8587bb", SUCCESS="#16362c",
+    HOVER="#263b5b", WHITE="#ffffff", BORDER="#a38962", SUCCESS="#16362c",
     SUCCESS_TEXT="#8df0b9", DANGER_SOFT="#4e1937", DANGER_BORDER="#ff91a7",
     DANGER_TEXT="#ffc5d2", WARNING_BORDER="#e9b968", WARNING_HOVER="#43334a",
 )
@@ -64,15 +64,16 @@ def appearance_path():
     return Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".config") / "GBF-RaidDesk" / "appearance.json"
 
 
-def load_mode():
+def load_appearance():
     import json
     try:
-        return "dark" if json.loads(appearance_path().read_text(encoding="utf8")).get("mode") == "dark" else "light"
-    except (OSError, ValueError, AttributeError):
-        return "light"
+        settings = json.loads(appearance_path().read_text(encoding="utf8"))
+        return settings if isinstance(settings, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
-def save_mode(mode):
+def save_appearance(**changes):
     import json
     import os
     import tempfile
@@ -81,11 +82,41 @@ def save_mode(mode):
     fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf8") as f:
-            json.dump({"mode": mode}, f)
+            json.dump({**load_appearance(), **changes}, f)
         os.replace(tmp, path)
     finally:
         from pathlib import Path
         Path(tmp).unlink(missing_ok=True)
+
+
+def decorate_header(header):
+    """Paint a quiet strip of the mascot's star chart behind the title bar."""
+    import tkinter as tk
+    from PIL import Image, ImageOps, ImageTk
+
+    sky = tk.Label(header, borderwidth=0, highlightthickness=0)
+    sky.place(x=0, y=0, relwidth=1, relheight=1)
+    sky.lower()
+    with Image.open(Path(__file__).with_name("assets") / "raid-mascot-starfield.png") as source:
+        stars = source.crop((42, 40, source.width - 42, 355)).convert("RGB")
+
+    def redraw(event=None):
+        width, height = header.winfo_width(), header.winfo_height()
+        if min(width, height) < 2:
+            return
+        frame = Image.new("RGB", (width, height), Palette.HEADER)
+        span = round(width * .70)
+        stripe = ImageOps.fit(stars, (span, height), Image.Resampling.LANCZOS)
+        mask = Image.new("L", (span, 1))
+        mask.putdata([round((60 if CURRENT_MODE == "dark" else 30) *
+                            min(1, x / (span * .17), (span - x) / (span * .17)))
+                      for x in range(span)])
+        frame.paste(stripe, ((width - span) // 2, 0), mask.resize(stripe.size))
+        sky.image = ImageTk.PhotoImage(frame, master=header)
+        sky.configure(image=sky.image)
+
+    header.bind("<Configure>", redraw, add="+")
+    return redraw
 
 
 def recolor_widgets(root, old):
@@ -187,11 +218,11 @@ def beveled_elements(style, buttons):
         rgb = ImageColor.getrgb(fill)
         for y in range(height):
             edge = (1 - y / height) ** 2
-            light = (0.18 if ornate else 0.07) * edge
+            light = (0.08 if ornate else 0.035) * edge
             tone = tuple(round(value + (255 - value) * light) for value in rgb)
             draw.line((0, y, width, y), fill=tone)
         im.putalpha(mask)
-        draw.line(points + [points[0]], fill=outline, width=2)
+        draw.line(points + [points[0]], fill=outline, width=1)
         inner = [(10, 4), (31, 4), (37, 10), (37, 25),
                  (31, 31), (10, 31), (4, 25), (4, 10), (10, 4)]
         shade = ImageColor.getrgb(outline)
@@ -207,15 +238,15 @@ def beveled_elements(style, buttons):
         images.append(photo)
         return photo
 
-    normal = tile(c.SECONDARY_SOFT, c.BORDER)
-    selected = tile(c.SECONDARY, "#ae9bf4") if CURRENT_MODE == "dark" else tile(c.SURFACE, c.ACCENT)
+    normal = tile(c.SECONDARY_SOFT, c.LINE)
+    selected = tile(c.SECONDARY, c.ACCENT, ornate=True) if CURRENT_MODE == "dark" else tile(c.SURFACE, c.ACCENT)
     hover = tile(c.ACCENT_SOFT, c.BORDER)
     style.element_create("Raid.Tab", "image", normal, ("selected", selected),
                          ("active", hover), border=11, sticky="nsew")
     style.layout("TNotebook.Tab", [("Raid.Tab", {"sticky": "nsew", "children": [
         ("Notebook.padding", {"sticky": "nsew", "children": [
             ("Notebook.label", {"sticky": "nsew"})]})]})])
-    badge = tile(c.SECONDARY, "#9d8bd4" if CURRENT_MODE == "dark" else c.BORDER, ornate=True)
+    badge = tile(c.SECONDARY_SOFT, c.BORDER, ornate=True)
     style.element_create("Raid.Badge", "image", badge, border=11, sticky="nsew")
     style.layout("RaidBadge.TLabel", [("Raid.Badge", {"sticky": "nsew", "children": [
         ("Label.padding", {"sticky": "nsew", "children": [
@@ -239,8 +270,14 @@ def beveled_elements(style, buttons):
             style.layout("TButton", layout)
     for name, border in (("RaidShell", c.BORDER), ("RaidActivity", c.LINE)):
         im = Image.new("RGBA", (24, 24))
-        ImageDraw.Draw(im).rounded_rectangle((0, 0, 23, 23), radius=6,
-                                             fill=c.SURFACE, outline=border, width=1)
+        draw = ImageDraw.Draw(im)
+        corners = [(5, 0), (18, 0), (23, 5), (23, 18), (18, 23),
+                   (5, 23), (0, 18), (0, 5)]
+        draw.polygon(corners, fill=c.SURFACE, outline=c.LINE)
+        if name == "RaidShell":
+            for x, y, dx, dy in ((5, 0, 1, 1), (18, 0, -1, 1),
+                                 (5, 23, 1, -1), (18, 23, -1, -1)):
+                draw.line((x - dx * 4, y + dy * 4, x, y, x + dx * 2, y), fill=border)
         photo = ImageTk.PhotoImage(im, master=style.master)
         images.append(photo)
         style.element_create(name, "image", photo, border=8, sticky="nsew")
@@ -250,7 +287,7 @@ def beveled_elements(style, buttons):
             im = Image.new("RGBA", (23, 19))
             draw = ImageDraw.Draw(im)
             border = c.LINE if disabled else c.BORDER
-            green = "#7deb91" if CURRENT_MODE == "dark" else "#3f9e56"
+            green = c.ACCENT
             if base == "Radiobutton":
                 draw.ellipse((2, 2, 16, 16), outline=green if selected and not disabled else border, width=2)
                 if selected:
@@ -313,7 +350,7 @@ def apply_theme(style, font):
                     bordercolor=c.LINE, lightcolor=c.LINE, darkcolor=c.LINE,
                     arrowsize=10, width=10)
     style.map("RaidActivity.Vertical.TScrollbar", background=[("active", c.ACCENT_SOFT)])
-    style.configure("RaidBadge.TLabel", foreground=c.WHITE, background=c.SURFACE,
+    style.configure("RaidBadge.TLabel", foreground=c.ACCENT_DARK, background=c.SURFACE,
                     padding=(9, 6), font=(FONT_FAMILY, 12, "bold"))
     style.configure("RaidCardBody.TFrame", background=c.SURFACE)
     style.configure("RaidCardBody.TLabel", background=c.SURFACE, foreground=c.INK)
@@ -333,8 +370,8 @@ def apply_theme(style, font):
     buttons = {
         "Primary": (c.ACCENT, "#12233f" if dark else c.WHITE,
                     c.ACCENT_DARK, c.ACCENT_HOVER),
-        "Secondary": (c.SECONDARY, c.WHITE, "#a999df" if dark else c.BORDER, c.HOVER),
-        "Quiet": (c.SECONDARY_SOFT, c.INK, c.BORDER, c.HOVER),
+        "Secondary": (c.SECONDARY, c.WHITE, c.BORDER, c.HOVER),
+        "Quiet": (c.SECONDARY_SOFT, c.INK, c.LINE, c.HOVER),
         "Warning": (c.WARNING, c.WARNING_TEXT, c.WARNING_BORDER, c.WARNING_HOVER),
         "Danger": (c.DANGER, c.WHITE, c.DANGER_BORDER, c.DANGER_DARK),
     }
@@ -343,7 +380,7 @@ def apply_theme(style, font):
     style.configure("TLabelframe.Label", background=c.BG, foreground=c.ACCENT_DARK,
                     font=(FONT_FAMILY, 10, "bold"))
     if dark:
-        style.map("TNotebook.Tab", foreground=[("selected", c.WHITE), ("active", c.ACCENT_DARK)])
+        style.map("TNotebook.Tab", foreground=[("selected", c.ACCENT_DARK), ("active", c.ACCENT_DARK)])
     for name, (bg, fg, border, _) in buttons.items():
         button = name + ".TButton"
         style.configure(button, background=c.SURFACE, foreground=fg, padding=(10, 4),

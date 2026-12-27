@@ -41,12 +41,46 @@ EYES = (
      (274, 281), (335, 269), (278, 285), (330, 279), (252, 231, 226)),
 )
 
+# Eye coordinates use the original art pixels. Origins and sizes describe
+# the opaque crop used by the panel, before the mesh padding is added.
+MASCOT_EYES = {
+    "cat": ((148, 12, 890, 1363), (
+        (((393, 457), (421, 448), (453, 443), (492, 441), (531, 444),
+          (540, 456), (543, 480), (536, 497), (522, 509), (501, 515),
+          (477, 516), (452, 511), (435, 500), (420, 473)),
+         (397, 456), (535, 448), (427, 482), (538, 474), (255, 232, 228)),
+        (((618, 438), (641, 427), (674, 414), (717, 406), (766, 405),
+          (749, 426), (742, 450), (731, 466), (714, 479), (695, 488),
+          (676, 491), (656, 483), (641, 469), (631, 448)),
+         (620, 439), (765, 406), (636, 464), (742, 440), (255, 231, 226)),
+    )),
+    "whale": ((69, 39, 935, 1454), (
+        (((326, 514), (357, 504), (386, 497), (415, 491), (438, 490),
+          (447, 502), (453, 527), (446, 545), (435, 556), (420, 561),
+          (402, 558), (380, 552), (354, 537), (343, 522)),
+         (329, 514), (440, 492), (350, 536), (450, 515), (255, 235, 222)),
+        (((524, 474), (549, 464), (575, 457), (608, 451), (637, 450),
+          (627, 465), (624, 484), (615, 509), (602, 522), (579, 531),
+          (560, 528), (546, 516), (538, 499)),
+         (525, 474), (636, 451), (540, 507), (624, 480), (255, 229, 218)),
+    )),
+}
+
+# The broad mesh falloff keeps each ear attached while its tip can twitch.
+EAR_REGIONS = {
+    "cat": ((.18, .145, .10, .07), (.72, .112, .10, .07)),
+    "whale": ((.085, .311, .16, .055), (.775, .303, .14, .055)),
+}
+
 
 class MascotRig:
-    """Inverse mesh with separate influences for eyes, wings, and the grip."""
+    """Inverse mesh with separate eye, appendage, and grip motion."""
 
-    def __init__(self, art):
+    def __init__(self, art, mascot="dragon"):
         self.width, self.height = art.size
+        self.mascot = mascot
+        self.eye_reference, self.eyes = MASCOT_EYES.get(mascot, ((0, 0, 455, 630), EYES))
+        self.ears = EAR_REGIONS.get(mascot)
         self.padding = max(3, round(self.width * .035))
         self.art = ImageOps.expand(art, border=self.padding, fill=(0, 0, 0, 0))
         self.motion_mesh = self.make_mesh()
@@ -61,10 +95,11 @@ class MascotRig:
 
         def reference(point):
             x, y = point
-            return (self.padding + x * self.width / 455,
-                    self.padding + y * self.height / 630)
+            left, top, width, height = self.eye_reference
+            return (self.padding + (x - left) * self.width / width,
+                    self.padding + (y - top) * self.height / height)
 
-        for contour, opened_left, opened_right, closed_left, closed_right, skin in EYES:
+        for contour, opened_left, opened_right, closed_left, closed_right, skin in self.eyes:
             left = tuple(a + (b - a) * amount for a, b in zip(opened_left, closed_left))
             right = tuple(a + (b - a) * amount for a, b in zip(opened_right, closed_right))
             lash = [
@@ -115,6 +150,14 @@ class MascotRig:
 
     def node(self, sx, sy):
         x, y = sx / self.width, sy / self.height
+        if self.ears:
+            left, right = (radial(x, y, *region) for region in self.ears)
+            if self.mascot == "cat":
+                grip = max(radial(x, y, .28, .63, .14, .15),
+                           radial(x, y, .70, .56, .12, .095))
+            else:
+                grip = ease(1 - abs(x - (1.05 - .63 * y)) / .065)
+            return sx, sy, left, right, grip
         left = radial(x, y, .075, .683, .225, .18) * ease((.27 - x) / .15)
         right = radial(x, y, .935, .705, .205, .19) * ease((x - .76) / .14)
         shaft_x = .089 + .35 * y
@@ -135,6 +178,9 @@ class MascotRig:
     def render_mesh(self, elapsed, *, art=None):
         left_wave = sin(2 * pi * elapsed / 3.8 + .15)
         right_wave = sin(2 * pi * elapsed / 4.3 + .92)
+        if self.mascot == "cat":
+            left_wave = .42 * sin(2 * pi * elapsed / 4.1 + .15) ** 7
+            right_wave = .38 * sin(2 * pi * elapsed / 4.7 + 1.1) ** 7
         grip_wave = sin(2 * pi * elapsed / 5.8 + .36)
         nodes, cells, stride = self.motion_mesh
         points = []
