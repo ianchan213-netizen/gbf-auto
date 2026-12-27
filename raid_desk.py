@@ -148,7 +148,7 @@ def mmss(seconds):
 
 
 APP_VERSION = "5.2.1"
-MASCOT_LABELS = {"random": "隨機", "dragon": "龍娘", "cat": "貓耳娘", "whale": "鯨魚娘"}
+MASCOT_LABELS = {"random": "隨機", "dragon": "防禦龍", "cat": "極其貓", "whale": "哦鯨鯨"}
 
 
 class Desk(ConsoleViews):
@@ -296,6 +296,20 @@ class Desk(ConsoleViews):
             mascot = choice(tuple(MASCOTS))
         self.mascot_panel = MascotPanel(self.portrait, self.theme_mode, mascot=mascot)
         self.mascot_panel.pack(fill="both", expand=True)
+        self.mascot_panel.configure(cursor="hand2")
+        self.mascot_panel.bind("<Button-1>", self.toggle_mascot_summary)
+        self.mascot_summary = ttk.Frame(self.portrait, style="RaidShell.TFrame", padding=(8, 5))
+        self.mascot_summary_text = tk.StringVar(value="")
+        self.mascot_summary_job = None
+        self.mascot_summary_started = 0
+        self.mascot_summary_slot = -1
+        self.mascot_type_job = None
+        bubble = ttk.Label(self.mascot_summary, textvariable=self.mascot_summary_text,
+                           style="RaidCardBody.TLabel", justify="center", anchor="center",
+                           wraplength=207, font=(FONT_FAMILY, 10), cursor="hand2")
+        bubble.pack(fill="both", expand=True)
+        self.mascot_bubble_label = bubble
+        bubble.bind("<Button-1>", lambda event: self.tabs.select(history))
         picker = ttk.Frame(self.portrait, style="RaidCardBody.TFrame", padding=(7, 5))
         picker.pack(fill="x")
         ttk.Label(picker, text="看板娘", style="RaidCardBody.TLabel").pack(side="left", padx=(0, 8))
@@ -660,6 +674,77 @@ class Desk(ConsoleViews):
         except OSError as exc:
             self.status.set(f"外觀設定無法儲存 · {exc}")
 
+    def toggle_mascot_summary(self, event=None):
+        self.mascot_panel.blink_on_click()
+        if self.mascot_summary.winfo_manager():
+            self.mascot_summary.place_forget()
+            if self.mascot_summary_job is not None:
+                self.root.after_cancel(self.mascot_summary_job)
+                self.mascot_summary_job = None
+            if self.mascot_type_job is not None:
+                self.root.after_cancel(self.mascot_type_job)
+                self.mascot_type_job = None
+            return
+        self.mascot_summary_started = time.monotonic()
+        self.mascot_summary_slot = -1
+        self.mascot_summary.place(in_=self.mascot_panel, relx=.5, rely=1, y=-14,
+                                  anchor="s", relwidth=.82, height=46)
+        self.mascot_summary.lift()
+        self.refresh_mascot_summary(self.mascot_summary_started)
+        self.mascot_summary_job = self.root.after(500, self.poll_mascot_summary)
+
+    def poll_mascot_summary(self):
+        if self.mascot_summary.winfo_ismapped():
+            self.refresh_mascot_summary(time.monotonic())
+        self.mascot_summary_job = self.root.after(500, self.poll_mascot_summary)
+
+    def type_mascot_message(self, index=1):
+        self.mascot_type_job = None
+        if not self.mascot_summary.winfo_manager():
+            return
+        text = self.mascot_summary_message
+        self.mascot_summary_text.set(text[:index])
+        shift = (index % 3) - 1 if index < len(text) else 0
+        self.mascot_bubble_label.pack_configure(padx=(1 + shift, 1 - shift))
+        if index < len(text):
+            self.mascot_type_job = self.root.after(45, self.type_mascot_message, index + 1)
+
+    def refresh_mascot_summary(self, now):
+        from itertools import islice
+        from gbf_runtime import PHASES
+
+        runtime = self.runtime
+        limit = runtime.stats_get("max_battles", 0)
+        count = runtime.stats_get("battles_done", 0)
+        total = f"{count} / {limit}" if limit else str(count)
+        phase = self.phase.get()
+        waiting = runtime.stats_get("wait_until")
+        if self.clock.left() > 0:
+            detail = f"定時休息 · 剩 {mmss(math.ceil(self.clock.left()))}"
+        elif waiting and self.thread:
+            detail = self.wait_label.get()
+        elif self.alert or not self.thread:
+            detail = runtime.reason or self.status.get()
+        else:
+            detail = PHASES.get(runtime.phase, self.status.get())
+        lines = [f"本次 {total} 場 · {phase}"]
+        if detail:
+            lines.append(" ".join(str(detail).split())[:28])
+        for row in islice(self.recent_actions.rows, 3):
+            message = " ".join(str(row.get("text", "")).split())
+            if message:
+                lines.append(f'{row["ts"]}  {message[:22]}{"…" if len(message) > 22 else ""}')
+        slot = int((now - self.mascot_summary_started) / 3.5)
+        text = trad(lines[slot % len(lines)])
+        self.mascot_summary_message = text
+        if slot != self.mascot_summary_slot:
+            self.mascot_summary_slot = slot
+            if self.mascot_type_job is not None:
+                self.root.after_cancel(self.mascot_type_job)
+            self.type_mascot_message()
+        elif self.mascot_type_job is None and text != self.mascot_summary_text.get():
+            self.mascot_summary_text.set(text)
+
     def panel_hint(self):
         self.panel_rule.set(
             "优先 1 人 HP ≥ 90%  ·  1–2 人 ≥ 50%    3–4 人 ≥ 70%    5 人起 ≥ 90%"
@@ -746,15 +831,18 @@ class Desk(ConsoleViews):
 
     def stop_now(self):
         if self.thread and not self.stop.is_set():
-            self.runtime.request_stop("now")
-            self.mascot_panel.play_stop_effect()
+            self.request_animated_stop()
+
+    def request_animated_stop(self):
+        self.runtime.request_stop("now")
+        self.mascot_panel.play_stop_effect()
 
     def simulate_verification(self):
         if not self.thread or not self.runtime.running or self.runtime.stop_requested:
             return
         # Use the same alert presentation as a real verification stop.
         self.bus.put(SimulatedVerification())
-        self.runtime.request_stop("now")
+        self.request_animated_stop()
 
     def show_simulated_challenge(self):
         import tkinter as tk
@@ -1177,7 +1265,8 @@ class Desk(ConsoleViews):
         if self.tabs.select() == str(self.rules_tab):
             self.rules_view.update(self.runtime.snapshot())
         can_simulate = bool(self.thread and self.runtime.running and not self.runtime.stop_requested)
-        self.simulate_btn.state(["!disabled" if can_simulate else "disabled"])
+        if self.simulate_btn.instate(["disabled"]) == can_simulate:
+            self.simulate_btn.state(["!disabled" if can_simulate else "disabled"])
         self.update_summary()
         self.root.after(100, self.tick)
 

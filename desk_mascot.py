@@ -163,6 +163,8 @@ class MascotPanel(tk.Canvas):
         self.lit_sprites = {}
         self.last_sprite_frame = float("-inf")
         self.last_blink_stage = 0
+        self.click_blink_pending = False
+        self.click_blink_at = float("-inf")
         self.character_frame = None
         self.stop_photo = None
         self.stop_started = None
@@ -225,6 +227,9 @@ class MascotPanel(tk.Canvas):
 
     def play_stop_effect(self):
         self.stop_started = monotonic() - self.motion_origin
+
+    def blink_on_click(self):
+        self.click_blink_pending = True
 
     def update_card(self):
         if self.size is None:
@@ -299,7 +304,12 @@ class MascotPanel(tk.Canvas):
         if self.rig is None:
             body = fit_sprite(self.sprite, self.card_size)
             self.rig = MascotRig(body, self.mascot)
-        blink = blink_amount(elapsed)
+        if self.click_blink_pending:
+            self.click_blink_pending = False
+            self.click_blink_at = elapsed
+        age = elapsed - self.click_blink_at
+        click_blink = sin(pi * age / .25) if 0 <= age < .25 else 0
+        blink = max(blink_amount(elapsed), click_blink)
         blink_stage = round(blink * 8)
         if (self.character_frame is None or blink_stage != self.last_blink_stage
                 or elapsed - self.last_sprite_frame >= self.MESH_INTERVAL - .005):

@@ -92,6 +92,9 @@ class DeskRulesTests(unittest.TestCase):
         runtime = Runtime()
         runtime.session_start({})
         desk = SimpleNamespace(runtime=runtime, thread=object(), bus=queue.Queue())
+        animations = []
+        desk.mascot_panel = SimpleNamespace(play_stop_effect=lambda: animations.append("fired"))
+        desk.request_animated_stop = lambda: Desk.request_animated_stop(desk)
         Desk.simulate_verification(desk)
         self.assertTrue(runtime.stop_event.is_set())
         with self.assertRaises(StopRequested):
@@ -100,6 +103,7 @@ class DeskRulesTests(unittest.TestCase):
         self.assertIsInstance(SimulatedVerification(), SimulatedVerification)
         Desk.simulate_verification(desk)
         self.assertTrue(desk.bus.empty())
+        self.assertEqual(animations, ["fired"])
         runtime.session_finish()
         Desk.simulate_verification(desk)
         self.assertTrue(desk.bus.empty())
