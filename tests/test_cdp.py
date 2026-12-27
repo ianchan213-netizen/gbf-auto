@@ -1359,14 +1359,14 @@ class OneCycleTests(unittest.TestCase):
     def test_result_link_opens_once_for_each_retry(self):
         self.assertEqual(g.ONE_CYCLE_RESULT_URL,
                          'https://game.granbluefantasy.jp/#result/empty/2093624658')
-        urls = iter(['https://game.granbluefantasy.jp/#raid/1',
-                     g.ONE_CYCLE_RESULT_URL, g.ONE_CYCLE_RESULT_URL])
+        urls = iter([g.ONE_CYCLE_RESULT_URL, g.ONE_CYCLE_RESULT_URL])
 
         def page_url():
             return next(urls, g.ONE_CYCLE_RESULT_URL)
 
         with mock.patch.object(g, 'cdp_call') as nav, \
              mock.patch.object(g, 'note'), \
+             mock.patch.object(g, '_battle_state_raw', return_value={'url': g.ONE_CYCLE_URL}), \
              mock.patch.object(g, 'page_url', side_effect=page_url), \
              mock.patch.object(g, 'document_token', return_value=7), \
              mock.patch.object(g, 'reload') as reload_, \
@@ -1381,6 +1381,30 @@ class OneCycleTests(unittest.TestCase):
         nav.assert_called_once_with('Page.navigate',
                                     {'url': g.ONE_CYCLE_RESULT_URL}, timeout=30)
         reload_.assert_not_called()
+
+    def test_supporter_redirect_to_raid_stops_before_full_or_result_navigation(self):
+        raid = 'https://game.granbluefantasy.jp/#raid/2094397641'
+        with mock.patch.object(g, 'KEEP_CHROME', False), \
+             mock.patch.object(g, 'cdp_call') as navigate, \
+             mock.patch.object(g, 'note'), mock.patch.object(g, 'log'), \
+             mock.patch.object(g, 'check_stop'), mock.patch.object(g, 'check_live_challenge'), \
+             mock.patch.object(g, 'read_text', return_value=''), \
+             mock.patch.object(g, 'page_url', return_value=raid), \
+             mock.patch.object(g, 'click_one_cycle_full') as full, \
+             mock.patch.object(g, 'click_one_cycle_supporter_ok') as ok:
+            self.assertIn('助戰確認前已進入戰鬥', g._run_one_cycle_round(g.ONE_CYCLE_URL))
+            self.assertTrue(g.KEEP_CHROME)
+        navigate.assert_called_once_with('Page.navigate', {'url': g.ONE_CYCLE_URL}, timeout=30)
+        full.assert_not_called()
+        ok.assert_not_called()
+
+    def test_result_retry_refuses_active_raid(self):
+        with mock.patch.object(g, '_battle_state_raw',
+                               return_value={'url': 'https://game.granbluefantasy.jp/#raid/1'}), \
+             mock.patch.object(g, 'cdp_call') as navigate, \
+             mock.patch.object(g, 'check_stop'), mock.patch.object(g, 'log'):
+            self.assertFalse(g._open_one_cycle_result_once())
+        navigate.assert_not_called()
 
     def test_loop_runs_until_safe_stop_after_completed_round(self):
         rounds = {'n': 0}

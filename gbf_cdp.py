@@ -90,6 +90,10 @@ class SupporterOKTimeout(TimeoutError):
     """The target page is open but no usable quest confirmation appeared."""
 
 
+class UnexpectedOneCycleRaid(RuntimeError):
+    """The game opened a raid before this round confirmed entry."""
+
+
 class NeedsLogin(Exception):
     """停在登入／帳號選擇／遊戲初始設定畫面：要人手介入，不是程式壞了。
 
@@ -2426,6 +2430,9 @@ def _wait_one_cycle_supporter(target, timeout=45.0):
             last_url = cur
             if _one_cycle_login_screen(txt):
                 raise NeedsLogin('現在是登入／帳號選擇畫面')
+            if re.fullmatch(r'https://game\.granbluefantasy\.jp/#raid(?:_multi)?/[0-9]+/?', cur):
+                check_live_challenge()
+                raise UnexpectedOneCycleRaid(cur)
             if cur.rstrip('/') == target.rstrip('/'):
                 point = _supporter_ok_point(target)
                 if point:
@@ -2450,7 +2457,7 @@ def _wait_one_cycle_supporter(target, timeout=45.0):
                         log('單次流程：頁面回到安全首頁／列表，重新開啟目標一次')
                         cdp_call('Page.navigate', {'url': target}, timeout=30)
                         note('navigate', url=target)
-        except (CaptchaDetected, StopRequested, NeedsLogin):
+        except (CaptchaDetected, StopRequested, NeedsLogin, UnexpectedOneCycleRaid):
             raise
         except Exception as e:
             log('單次流程：等待頁面載入中（略過這次讀取）', repr(e))
@@ -2815,7 +2822,7 @@ def _wait_left_battle(timeout=20.0):
 
 
 def _open_one_cycle_result_once(timeout=15.0):
-    """開啟一次指定的結果連結，為「重試直到真的再次進場」做準備。
+    """從安全頁面開啟一次指定的結果連結。
 
     只有循環模式中「回到 supporter 網址卻等不到進場」時才用它重設頁面；
     每輪正常結束是透過撤退完成畫面的 Next 到結果畫面，不會走這裡。
@@ -2823,11 +2830,17 @@ def _open_one_cycle_result_once(timeout=15.0):
     check_stop()
     log('單次流程：開啟結果連結 %s' % ONE_CYCLE_RESULT_URL)
     try:
-        cur = page_url() or ''
+        st = _battle_state_raw() or {}
     except (CaptchaDetected, StopRequested):
         raise
     except Exception:
-        cur = ''
+        return False
+    check_challenge(st)
+    cur = st.get('url') or ''
+    if ('#raid' in cur or st.get('ready') or st.get('dialog')
+            or st.get('attack') or not cur.startswith('https://game.granbluefantasy.jp/')):
+        log('！單次流程：重試前畫面不安全，保留目前頁面')
+        return False
     if cur.startswith(ONE_CYCLE_RESULT_URL):
         before = document_token()
         reload('one-cycle: 重開結果連結')
@@ -2982,6 +2995,7 @@ def run_one_cycle(url=None, loop=False):
 
     rounds = 0
     last_success = None
+    retried_entry = False
     entry_failures = {
         '單次流程未開始：等不到助戰頁',
         '單次流程未開始：找不到 OK',
@@ -3002,6 +3016,7 @@ def run_one_cycle(url=None, loop=False):
             log('單次循環：第 %d 輪開始（回到 %s）' % (rounds + 1, target))
             result = _run_one_cycle_round(target)
         if result.startswith('單次流程完成'):
+            retried_entry = False
             rounds += 1
             BATTLES_DONE += 1
             RT.stats(battles_done=BATTLES_DONE)
@@ -3011,6 +3026,10 @@ def run_one_cycle(url=None, loop=False):
                 return result
             continue
         if rounds > 0 and result in entry_failures and not stop_requested():
+            if retried_entry:
+                log('！單次流程：本輪已重試一次，停止重複進場')
+                return result
+            retried_entry = True
             log('單次流程：進場尚未觸發（%s）-> 再開結果連結重試' % result)
             if not _open_one_cycle_result_once():
                 return '單次流程中止：無法開啟結果連結'
@@ -3020,12 +3039,17 @@ def run_one_cycle(url=None, loop=False):
 
 def _run_one_cycle_round(target):
     """執行一輪（呼叫前必須已確認目前不是戰鬥中、可以安全導航）。"""
+    global KEEP_CHROME
     log('單次流程開始：直接開啟目標', target)
     cdp_call('Page.navigate', {'url': target}, timeout=30)
     note('navigate', url=target)
     log('單次流程：已開啟目標，等待英日文助戰頁及關卡 OK')
     try:
         ready = _wait_one_cycle_supporter(target, 45.0)
+    except UnexpectedOneCycleRaid as exc:
+        KEEP_CHROME = True
+        log('！單次流程：助戰確認前已被導向戰鬥，保留 Chrome：%s' % exc)
+        return '單次流程中止：助戰確認前已進入戰鬥'
     except SupporterOKTimeout as exc:
         log('單次流程：%s，未點擊' % exc)
         return '單次流程未開始：' + str(exc)
