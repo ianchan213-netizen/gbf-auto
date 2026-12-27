@@ -2555,6 +2555,8 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
     started = time.time()
     interval = CFG['poll_min']
     can_fallback_attack = True
+    refreshed_turn_one = False
+    idle_since = None
     battle_url = None
     log('單次流程：等待 TURN 2；FULL 未啟動時最多補按一次攻擊')
     while True:
@@ -2580,9 +2582,6 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             return False
         now = time.time()
         if refresh_rule and not st.get('dialog') and refresh_rule.due():
-            # TURN 1 and attack controls may briefly reappear during reload.
-            # FULL was already requested; do not send a manual attack from them.
-            can_fallback_attack = False
             before = document_token()
             reload('全局規則 · TURN 1 FULL 後 10–15 秒刷新一次')
             if before is not None and not wait_new_document(before, 20.0):
@@ -2590,10 +2589,27 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
             fresh = _wait_one_cycle_battle(45.0, processing_raid=url)
             if not fresh or fresh.get('url') != url:
                 return False
-            if turn_number(fresh) == 1 and not click_one_cycle_full():
-                return False
+            if turn_number(fresh) == 1:
+                if not click_one_cycle_full():
+                    return False
+                refreshed_turn_one = True
+                log('單次流程：定時刷新後仍在 TURN 1，已確認或重送 FULL，等待回合推進')
             continue
-        if (can_fallback_attack and now - started >= 7
+        if now >= deadline:
+            log('！單次流程：等了 %.0f 秒仍未到 TURN 2 -> 停止' % timeout)
+            return False
+        if refreshed_turn_one:
+            if not can_fallback_attack or not _one_cycle_attack_ready(st, url):
+                idle_since = None
+            elif idle_since is None:
+                idle_since = now
+            elif now - idle_since >= 10:
+                can_fallback_attack = False
+                if _recover_refreshed_turn_one(url):
+                    log('單次流程：刷新後 TURN 1 持續可操作 10 秒，已補按一次攻擊')
+                else:
+                    log('單次流程：刷新後攻擊狀態已變更，繼續確認回合')
+        elif (can_fallback_attack and now - started >= 7
                 and t == 1 and st.get('attack') and not st.get('full_active')
                 and not st.get('dialog') and not st.get('cutin', '').strip()):
             # A visible FULL button alone does not prove the battle started.
@@ -2607,11 +2623,31 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None):
                     log('單次流程：FULL 未推進回合，已補按一次攻擊')
                 else:
                     log('單次流程：攻擊鍵已不可點，繼續確認回合，不重按')
-        if now >= deadline:
-            log('！單次流程：等了 %.0f 秒仍未到 TURN 2 -> 停止' % timeout)
-            return False
         sleep_i(min(interval, max(0.05, deadline - now)))
         interval = min(interval * CFG['poll_growth'], CFG['poll_max'])
+
+
+def _one_cycle_attack_ready(st, url):
+    return (st.get('url') == url and '#raid' in url and not st.get('result')
+            and turn_number(st) == 1 and st.get('ready') and st.get('attack')
+            and not st.get('dialog') and not (st.get('cutin') or '').strip())
+
+
+def _recover_refreshed_turn_one(url):
+    selector = '.btn-attack-start'
+    point = evaluate(_js(POINT_JS, sel=selector))
+    if not point:
+        return False
+
+    def still_ready(x, y):
+        st = battle_state() or {}
+        check_challenge(st)
+        return (_one_cycle_attack_ready(st, url)
+                and evaluate(_js(POINT_JS, sel=selector)) == point
+                and (x, y) == (point['x'], point['y']))
+
+    return click_viewport(int(point['x']), int(point['y']), jit=0,
+                          label='turn 1 recovery attack', guard=still_ready)
 
 
 def _processing_ok(url):

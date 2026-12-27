@@ -91,6 +91,43 @@ class ProcessingTests(unittest.TestCase):
             self.assertTrue(g._wait_one_cycle_turn2(timeout=25))
         attack.assert_called_once_with(".btn-attack-start", jit=0)
 
+    def test_refreshed_turn_one_recovers_once_even_if_full_looks_active(self):
+        rule = g.BattleRefresh(now=lambda: self.t)
+        rule.deadline = 5
+        first = dict(url=URL, ready=True, turn="1", attack=True, full_active=True)
+        point = dict(x=2, y=3)
+        recovery_times = []
+
+        def recover(x, y, **kwargs):
+            self.assertTrue(kwargs["guard"](x, y))
+            recovery_times.append(self.t)
+            return True
+
+        self.click.side_effect = recover
+        with patch.object(g, "battle_state", side_effect=lambda: dict(first, turn="2")
+                          if self.t >= 35 else first), \
+             patch.object(g, "_wait_one_cycle_battle", return_value=first), \
+             patch.object(g, "click_one_cycle_full", return_value=True), \
+             patch.object(g, "evaluate", return_value=point):
+            self.assertTrue(g._wait_one_cycle_turn2(timeout=45, refresh_rule=rule))
+        self.reload.assert_called_once()
+        self.click.assert_called_once()
+        self.assertGreaterEqual(recovery_times[0], 15)
+
+    def test_refreshed_attack_rechecks_raid_turn_dialog_and_verification(self):
+        first = dict(url=URL, ready=True, turn="1", attack=True)
+        self.click.side_effect = lambda x, y, **kwargs: kwargs["guard"](x, y)
+        with patch.object(g, "evaluate", return_value=dict(x=2, y=3)), \
+             patch.object(g, "battle_state") as state:
+            for changed in (dict(url=URL + "4"), dict(turn="2"), dict(dialog=True),
+                            dict(cutin="busy"), dict(attack=False)):
+                with self.subTest(changed=changed):
+                    state.return_value = dict(first, **changed)
+                    self.assertFalse(g._recover_refreshed_turn_one(URL))
+            state.return_value = dict(first, verification_form=True)
+            with self.assertRaises(g.CaptchaDetected):
+                g._recover_refreshed_turn_one(URL)
+
     def test_timed_full_reload_handles_processing_popup_before_turn_two(self):
         rule = g.BattleRefresh(now=lambda: self.t)
         rule.deadline = 5
