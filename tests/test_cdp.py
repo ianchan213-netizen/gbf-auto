@@ -1566,7 +1566,7 @@ class StopCaptureTests(unittest.TestCase):
 
     def _stop(self, kind='captcha', reason='測試原因'):
         img = Image.new('RGB', (8, 8))
-        with mock.patch.object(g, 'screenshot', return_value=img), \
+        with mock.patch.object(g, '_stop_screenshot', return_value=img), \
              mock.patch.object(g, 'page_url',
                                return_value='https://game.granbluefantasy.jp/#x'), \
              mock.patch.object(g, 'page_title', return_value='グランブルーファンタジー'), \
@@ -1577,7 +1577,11 @@ class StopCaptureTests(unittest.TestCase):
         return record, notify
 
     def test_stop_writes_screenshot_and_json_with_full_context(self):
-        g.TAB = FakeTab()
+        g.TAB = mock.Mock()
+        g.TAB.evaluate.return_value = {
+            'url': 'https://game.granbluefantasy.jp/#x',
+            'title': 'グランブルーファンタジー', 'viewport': [646, 972],
+        }
         g.note('click', what='sel:.btn-search-refresh', x=502, y=297)
         record, notify = self._stop()
 
@@ -1589,26 +1593,31 @@ class StopCaptureTests(unittest.TestCase):
         self.assertIn('cooldown', record)
         self.assertTrue(any(a['a'] == 'click' for a in record['recent_actions']),
                         '最近動作摘要要含剛剛那個 click')
-        self.assertTrue(os.path.isfile(os.path.join(self.tmp, 'captcha_stop.png')))
-        json_path = os.path.join(self.tmp, 'captcha_stop.json')
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, record['screenshot'])))
+        json_path = os.path.join(self.tmp, record['json'])
         self.assertTrue(os.path.isfile(json_path))
         with open(json_path, 'r', encoding='utf-8') as f:
             on_disk = json.load(f)
         self.assertEqual(on_disk['reason'], '測試原因')
         self.assertTrue(on_disk['time'])
+        self.assertIn('recent_logs', on_disk)
+        second, _ = self._stop()
+        self.assertNotEqual(record['json'], second['json'])
+        self.assertTrue(os.path.isfile(json_path))
         notify.assert_called_once()
 
     def test_non_captcha_kinds_get_their_own_filenames(self):
         g.TAB = FakeTab()
-        self._stop(kind='offpage', reason='被登出')
-        self.assertTrue(os.path.isfile(os.path.join(self.tmp, 'stop_offpage.json')))
-        self.assertTrue(os.path.isfile(os.path.join(self.tmp, 'stop_offpage.png')))
+        record, _ = self._stop(kind='offpage', reason='被登出')
+        self.assertRegex(record['json'], r'^stop_offpage_\d{8}_\d{6}')
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, record['json'])))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, record['screenshot'])))
         self.assertFalse(os.path.isfile(os.path.join(self.tmp, 'captcha_stop.json')))
 
     def test_stop_survives_dead_connection(self):
         """連截圖都失敗時，記錄還是要寫出來（不然就查不到原因了）。"""
         g.TAB = FakeTab()
-        with mock.patch.object(g, 'screenshot', side_effect=RuntimeError('CDP 斷了')), \
+        with mock.patch.object(g, '_stop_screenshot', side_effect=RuntimeError('CDP 斷了')), \
              mock.patch.object(g, 'page_url', side_effect=RuntimeError('CDP 斷了')), \
              mock.patch.object(g, 'page_title', side_effect=RuntimeError('CDP 斷了')), \
              mock.patch.object(g, 'viewport', side_effect=RuntimeError('CDP 斷了')), \
@@ -1616,18 +1625,42 @@ class StopCaptureTests(unittest.TestCase):
             record = g.stop_and_capture('連線掛了', kind='disconnect')
         self.assertIsNone(record['screenshot'])
         self.assertEqual(record['reason'], '連線掛了')
-        self.assertTrue(os.path.isfile(os.path.join(self.tmp, 'stop_disconnect.json')))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, record['json'])))
 
     def test_handle_captcha_stop_is_still_a_valid_entry_point(self):
         g.TAB = FakeTab()
         img = Image.new('RGB', (8, 8))
-        with mock.patch.object(g, 'screenshot', return_value=img), \
+        with mock.patch.object(g, '_stop_screenshot', return_value=img), \
              mock.patch.object(g, 'page_url', return_value='u'), \
              mock.patch.object(g, 'page_title', return_value='t'), \
              mock.patch.object(g, 'viewport', return_value=(1, 1)), \
              mock.patch.object(g, 'log'), mock.patch.object(g, '_notify'):
             record = g.handle_captcha_stop()
         self.assertEqual(record['kind'], 'captcha')
+
+    def test_session_captures_aborts_and_skips_scheduled_and_manual_stops(self):
+        cases = [
+            ('單次流程中止：等待 TURN 2 逾時', None, 'error', True),
+            ('已達運行時間上限，休息後手動繼續', None, None, None),
+            ('使用者安全停止', 'safe', 'user', False),
+        ]
+        for reason, mode, kind, capture in cases:
+            with self.subTest(reason=reason), mock.patch.object(g, 'RT', gbf_runtime.Runtime()), \
+                 mock.patch.object(g, 'ensure_chrome', return_value=1), \
+                 mock.patch.object(g, 'bind'), mock.patch.object(g, 'page_title'), \
+                 mock.patch.object(g, 'page_url'), mock.patch.object(g, 'log'), \
+                 mock.patch.object(g, 'shutdown'), mock.patch.object(g, 'stop_and_capture') as save:
+                def cycle(**kwargs):
+                    if mode:
+                        g.RT.request_stop(mode)
+                    return reason
+                with mock.patch.object(g, 'run_one_cycle', side_effect=cycle):
+                    g.run_session({'one_cycle': True})
+                if kind is None:
+                    save.assert_not_called()
+                else:
+                    self.assertEqual(save.call_args.kwargs['kind'], kind)
+                    self.assertEqual(save.call_args.kwargs.get('capture', True), capture)
 
 
 # ===================== 斷路器：不可逆失敗要停，不要無限重試 =====================

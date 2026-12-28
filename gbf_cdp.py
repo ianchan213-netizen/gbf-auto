@@ -31,7 +31,9 @@ import sys
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import numpy as np
 from PIL import Image
@@ -389,7 +391,31 @@ def _notify(message, title='GBF CDP 已停止', urgent=False):
         pass
 
 
-def stop_and_capture(reason, kind='stop', extra=None, capture=True):
+def _stop_screenshot(tab, port, target_id):
+    params = {'format': 'png', 'fromSurface': True, 'captureBeyondViewport': False}
+    try:
+        if tab is None:
+            raise TabLost('沒有可截圖的 Chrome 分頁')
+        result = tab.send('Page.captureScreenshot', params, timeout=4)
+    except (ConnectionError, TimeoutError, OSError, TabLost):
+        if not port or not target_id:
+            raise
+        target = next((item for item in cdp.list_targets(port)
+                       if item.get('id') == target_id and item.get('type') == 'page'), None)
+        if not target or not target.get('webSocketDebuggerUrl'):
+            raise
+        connection = cdp.CDP(target['webSocketDebuggerUrl'])
+        try:
+            result = connection.send('Page.captureScreenshot', params, timeout=4)
+        finally:
+            connection.close()
+    if not result.get('data'):
+        raise TabLost('Chrome 沒有回傳截圖')
+    with Image.open(io.BytesIO(base64.b64decode(result['data']))) as image:
+        return image.convert('RGB')
+
+
+def stop_and_capture(reason, kind='stop', extra=None, capture=True, *, tab=None):
     """安全停止：留下截圖 + JSON 案發現場，之後不再送出任何輸入。
 
     capture=False 用在「使用者自己按停止」的情況：那種情況沒有必要留截圖
@@ -400,29 +426,35 @@ def stop_and_capture(reason, kind='stop', extra=None, capture=True):
     if kind == 'captcha':
         # 先鳴警報，再做可能較慢的截圖與現場記錄。
         _notify('偵測到驗證頁，已停止自動輸入。%s' % reason, urgent=True)
-    stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+    now = datetime.now()
+    stamp = now.strftime('%Y-%m-%d %H:%M:%S')
+    prefix = 'captcha_stop' if kind == 'captcha' else 'stop_%s' % kind
+    stem = f'{prefix}_{now:%Y%m%d_%H%M%S_%f}_{uuid4().hex[:8]}'
+    source_tab = TAB if tab is None else tab
+    port, target_id = (PORT, TARGET_ID) if tab is None else (None, None)
     url = title = ''
+    vp = []
     try:
-        url = page_url() or ''
-    except Exception:
-        pass
-    try:
-        title = page_title() or ''
-    except Exception:
-        pass
-    try:
-        vp = list(viewport())
+        if source_tab is not None:
+            context = source_tab.evaluate(
+                '({url:location.href,title:document.title,viewport:[innerWidth,innerHeight]})',
+                timeout=2) or {}
+            url = context.get('url', '')
+            title = context.get('title', '')
+            vp = context.get('viewport', [])
     except Exception:
         vp = []
-    shot_name = 'captcha_stop.png' if kind == 'captcha' else 'stop_%s.png' % kind
+    shot_name = None
+    shot_error = None
     if capture:
         try:
-            screenshot().save(os.path.join(HERE, shot_name))
+            with _stop_screenshot(source_tab, port, target_id) as image:
+                image.save(os.path.join(HERE, stem + '.png'))
+            shot_name = stem + '.png'
         except Exception as e:
-            log('停止截圖失敗', repr(e))
-            shot_name = None
-    else:
-        shot_name = None
+            shot_error = repr(e)
+            log('停止截圖失敗', shot_error)
+    json_name = stem + '.json'
     record = {
         'time': stamp,
         'kind': kind,
@@ -430,17 +462,18 @@ def stop_and_capture(reason, kind='stop', extra=None, capture=True):
         'url': url,
         'title': title,
         'viewport': vp,
-        'battles_done': BATTLES_DONE,
+        'battles_done': BATTLES_DONE if tab is None else RT.stats_get('battles_done'),
         'cooldown': {k: CFG[k] for k in ('max3_rest', 'list_wait', 'battle_turn_wait')},
         'screenshot': shot_name,
-        'json': None,                 # 下面寫檔成功後補上檔名（控制台要顯示）
-        'recent_actions': trail_snapshot(20),
+        'screenshot_error': shot_error,
+        'json': json_name,
+        'recent_actions': trail_snapshot(20) if tab is None else [],
+        'recent_logs': RT.log_entries(limit=200)['entries'],
     }
     if extra:
         record.update(extra)
-    json_name = 'captcha_stop.json' if kind == 'captcha' else 'stop_%s.json' % kind
     try:
-        with open(os.path.join(HERE, json_name), 'w', encoding='utf-8') as f:
+        with open(os.path.join(HERE, json_name), 'x', encoding='utf-8') as f:
             json.dump(record, f, ensure_ascii=False, indent=2)
     except Exception as e:
         log('寫入停止記錄失敗', repr(e))
@@ -3397,7 +3430,7 @@ def run_session(opts=None, *, initialized=False, cycle_clock=None):
         stop_and_capture('偵測到 CAPTCHA／Access Verification：%s' % e, kind='captcha')
         reason = '偵測到 CAPTCHA／Access Verification'
         abnormal = True
-    except TabLost as e:
+    except (TabLost, ConnectionError) as e:
         stop_and_capture('GBF 分頁／CDP 連線失效：%r' % (e,), kind='disconnect')
         reason = 'CDP 連線失效'
         abnormal = True
@@ -3422,6 +3455,8 @@ def run_session(opts=None, *, initialized=False, cycle_clock=None):
         abnormal = True
     finally:
         mode = RT.stop_mode
+        if abnormal and not STOPPED and mode != 'now' and not o['dry']:
+            stop_and_capture(reason, kind='error')
         if mode and not STOPPED:
             source = RT.stop_source
             if mode == 'safe':

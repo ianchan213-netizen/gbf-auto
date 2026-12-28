@@ -6,8 +6,8 @@ from contextlib import closing
 from dataclasses import dataclass, field
 
 from gbf_runtime import Runtime
-from raid_session import Options, Stalled, is_finder, run_session
-from raid_vision import Unsafe, party_check, scan
+from raid_session import Options, Resting, Stalled, is_finder, run_session
+from raid_vision import Unsafe, VerificationRequired, party_check, scan
 from siete_session import SieteOptions
 
 from . import browser, finder, panel, siete, water
@@ -326,3 +326,17 @@ def work(kind, config, emit, stop, clock, inspect_image):
             Controller(page, config, log).run()
         except SafeStop as exc:
             log(str(exc))
+        except Resting:
+            raise
+        except Exception as exc:
+            if isinstance(exc, VerificationRequired) or not stop.is_set():
+                from gbf_cdp import stop_and_capture
+
+                if isinstance(exc, VerificationRequired):
+                    event = "captcha"
+                elif isinstance(exc, (ConnectionError, OSError)):
+                    event = "disconnect"
+                else:
+                    event = "error"
+                stop_and_capture(str(exc), kind=event, tab=tab)
+            raise
