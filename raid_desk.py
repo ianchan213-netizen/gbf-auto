@@ -147,7 +147,7 @@ def mmss(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
-APP_VERSION = "5.2.3"
+APP_VERSION = "5.2.4"
 MASCOT_LABELS = {"random": "隨機", "dragon": "防禦龍", "cat": "極其貓", "whale": "哦鯨鯨"}
 
 
@@ -515,12 +515,10 @@ class Desk(ConsoleViews):
         spin(line, self.minutes, 1, 600)
         hint(line, "分钟后休息 15–45 分钟")
         self.resume_box = ttk.Checkbutton(
-            line, variable=self.auto_resume, text="定时休息后自动继续"
+            line, variable=self.auto_resume, text="定时休息后自动继续（后台参战／单次循环）"
         )
         self.controls.append(self.resume_box)
-        self.manual_text = tk.Label(
-            line, text="休息后手动继续", fg=C.MUTED, bg=C.SURFACE
-        )
+        self.resume_box.pack(side="left")
         line = field(shared, 2, "三场上限")
         spin(line, self.low, 1, 3600)
         hint(line, "至")
@@ -774,14 +772,10 @@ class Desk(ConsoleViews):
             self.front.grid_remove()
             self.current.grid()
             self.cdp_form.grid()
-            self.manual_text.pack_forget()
-            self.resume_box.pack(side="left")
         else:
             self.current.grid_remove()
             self.cdp_form.grid_remove()
             self.front.grid()
-            self.resume_box.pack_forget()
-            self.manual_text.pack(side="left")
         self.subtitle.set(
             "跟随 Finder 当前面板   /   后台 CDP"
             if cdp
@@ -838,12 +832,12 @@ class Desk(ConsoleViews):
             "已请求暂停，选下一间房前生效" if paused else "已请求继续，复查后选房"
         )
 
-    def safe_stop(self):
+    def safe_stop(self, *, source="manual"):
         if self.clock.until is not None:
             self.stop_now()
             return
         if self.running_cdp and not self.stop.is_set():
-            self.runtime.request_stop("safe")
+            self.runtime.request_stop("safe", source=source)
             self.pause_btn.configure(state="disabled")
             self.safe_btn.configure(state="disabled")
             self.report("已请求安全停止，处理完当前房间后停止")
@@ -1010,8 +1004,7 @@ class Desk(ConsoleViews):
                 from desk_presets import validate
                 validate(opts)
                 opts = dict(opts, _skip_cutin=self.skip_cutin.get(), _maximum=self.maximum.get(),
-                            _auto_resume=opts["mode"] == "loop" and self.backend.get() == "cdp"
-                            and self.auto_resume.get())
+                            _auto_resume=opts["mode"] == "loop" and self.auto_resume.get())
             if self.backend.get() == "cdp" and kind in ("join", "preview", "watch", "diagnose"):
                 opts = cdp_session.Config(
                     opts,
@@ -1217,7 +1210,7 @@ class Desk(ConsoleViews):
         if (self.preset_running and self.preset_mode != "loop" and self.thread and self.runtime.running
                 and not self.stop.is_set() and not self.runtime.stop_requested
                 and self.clock.due()):
-            self.safe_stop()
+            self.safe_stop(source="time_limit")
             self.append("已達運行時間上限，等待本輪結束後休息")
 
     def tick(self):

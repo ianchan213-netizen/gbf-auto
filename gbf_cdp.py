@@ -450,8 +450,8 @@ def stop_and_capture(reason, kind='stop', extra=None, capture=True):
     log('！！ 安全停止（%s）：%s' % (kind, reason))
     log('！！ 時間 %s' % stamp)
     log('！！ 網址 %s' % (url or '?'))
-    shot_info = shot_name or ('(截圖失敗)' if capture else '(未要求截圖)')
-    log('！！ 現場 %s / %s' % (shot_info, json_name or '(記錄失敗)'))
+    shot_status = shot_name or ('(截圖失敗)' if capture else '(未截圖)')
+    log('！！ 現場 %s / %s' % (shot_status, json_name or '(記錄失敗)'))
     log('！' * 24)
     try:
         RT.set_stop_record(record)
@@ -2557,21 +2557,27 @@ class _CycleDialogWait:
     def __init__(self):
         self.since = None
         self.dismissed = False
+        self.dismissals = 0
+
+    def clear(self):
+        self.since = None
+        self.dismissed = False
 
     def wait(self, url, now, *, allow_processing):
         if self.since is None:
             self.since = now
             log('單次流程：偵測到 OK，等待換頁完成並確認提示類型')
         point = _processing_ok(url) if allow_processing else None
-        if point and not self.dismissed:
+        if point and not self.dismissed and self.dismissals < 2:
             self.dismissed = click_viewport(
                 point['x'], point['y'], jit=0, label='turn processing OK',
                 guard=lambda x, y: (x, y) == (point['x'], point['y'])
                 and _processing_ok(url) == point)
             if self.dismissed:
-                log('單次流程：已確認上一回合處理中，按一次 OK，等待恢復')
-        if now - self.since >= 5 and not point:
-            log('！單次流程：未能確認的彈窗持續 5 秒，停止並保留畫面')
+                self.dismissals += 1
+                log('單次流程：已確認上一回合處理中，按 OK（第 %d 次），等待恢復' % self.dismissals)
+        if now - self.since >= 5 and (not point or self.dismissals >= 2 or self.dismissed):
+            log('！單次流程：彈窗持續 5 秒未解除，停止並保留畫面')
             return False
         return True
 
@@ -2599,7 +2605,7 @@ def _wait_one_cycle_battle(timeout=45.0, *, processing_raid=None):
             else:
                 if dialogs.since is not None:
                     log('單次流程：換頁提示已消失，重新檢查戰鬥狀態')
-                    dialogs.since = None
+                    dialogs.clear()
                 if st.get('ready') and turn_number(st) is not None:
                     return st
         if now >= deadline:
@@ -2641,7 +2647,7 @@ def _wait_one_cycle_turn2(timeout=None, *, refresh_rule=None, battle_url=None):
                 return False
             sleep_i(min(0.3, deadline - now))
             continue
-        dialogs.since = None
+        dialogs.clear()
         if battle_url is None:
             battle_url = url
         elif url != battle_url:
@@ -3417,9 +3423,13 @@ def run_session(opts=None, *, initialized=False, cycle_clock=None):
     finally:
         mode = RT.stop_mode
         if mode and not STOPPED:
-            reason = '使用者安全停止' if mode == 'safe' else '使用者立即停止'
+            source = RT.stop_source
+            if mode == 'safe':
+                reason = '到時間自動安全停止' if source == 'time_limit' else '手動安全停止'
+            else:
+                reason = '使用者立即停止'
             try:
-                stop_and_capture(reason, kind='user', capture=False)
+                stop_and_capture(reason, kind='user', extra={'stop_source': source}, capture=False)
             except Exception as e:
                 log('寫入停止記錄失敗', repr(e))
         try:

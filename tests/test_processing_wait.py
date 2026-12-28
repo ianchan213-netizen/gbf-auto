@@ -180,6 +180,17 @@ class ProcessingTests(unittest.TestCase):
             self.assertIsNone(g._wait_one_cycle_battle(5, processing_raid=URL))
         self.click.assert_called_once()
 
+    def test_processing_prompt_can_reappear_after_it_clears(self):
+        frames = [
+            dict(url=URL, dialog=True),
+            dict(url=URL, dialog=False),
+            dict(url=URL, dialog=True),
+            dict(url=URL, ready=True, turn="2"),
+        ]
+        with patch.object(g, "battle_state", side_effect=frames):
+            self.assertEqual(g._wait_one_cycle_battle(10, processing_raid=URL)["turn"], "2")
+        self.assertEqual(self.click.call_count, 2)
+
     def test_timed_full_reload_rejects_unrecognized_or_other_raid_dialog(self):
         self.point.return_value = None
         for url in (URL, URL + "4"):

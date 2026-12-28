@@ -98,6 +98,7 @@ class Runtime(object):
         self.phase_since = time.time()
         self.running = False
         self.paused = False
+        self.stop_source = None
         self.stop_mode = None          # None | 'safe' | 'now'
         self.started_at = None
         self.finished_at = None
@@ -352,6 +353,7 @@ class Runtime(object):
             self.started_at = time.time()
             self.finished_at = None
             self.reason = None
+            self.stop_source = None
             self.stop_mode = None
             self._stop_now_event.clear()
             self.paused = False
@@ -390,18 +392,20 @@ class Runtime(object):
             self.running = False
             self.finished_at = time.time()
             self.reason = reason
+            self.stop_source = None
             self.stop_mode = None
             self._stop_now_event.clear()
             self.paused = False
             self.phase = phase
             self.phase_since = time.time()
 
-    def request_stop(self, mode='safe'):
+    def request_stop(self, mode='safe', *, source='manual'):
         mode = 'now' if str(mode).lower() in ('now', 'force', 'immediate') else 'safe'
         with self._lock:
             # 「立即」可以覆蓋「安全」，反過來不行
-            if self.stop_mode == 'now':
+            if self.stop_mode == 'now' or self.stop_mode == mode:
                 return self.stop_mode
+            self.stop_source = source
             self.stop_mode = mode
             if mode == 'now':
                 self._stop_now_event.set()
@@ -409,6 +413,7 @@ class Runtime(object):
 
     def clear_stop(self):
         with self._lock:
+            self.stop_source = None
             self.stop_mode = None
             self._stop_now_event.clear()
 
