@@ -10,7 +10,7 @@ from raid_session import Options, Resting, Stalled, is_finder, run_session
 from raid_vision import Unsafe, VerificationRequired, party_check, scan
 from siete_session import SieteOptions
 
-from . import browser, dual, finder, panel, siete, water
+from . import browser, dual, finder, panel, siete, unclaimed, water
 from .battle import full_turn, water_turn
 from .entry import confirm_entry, dimensions, inspect_entry
 from .limits import (
@@ -23,6 +23,7 @@ from .limits import (
 )
 from .page import (
     ASSIST,
+    PENDING,
     CancelSelection,
     Page,
     SafeStop,
@@ -138,6 +139,13 @@ class Controller:
             full_turn(self.page, self.emit, skip_cutin=self.config.skip_cutin)
         return self.complete()
 
+    def clear_unclaimed(self, script):
+        if script is not None:
+            script.cleanup()
+        else:
+            unclaimed.clear(self.page, self.config.unclaimed_max, self.emit)
+            self.page.navigate(ASSIST)
+
     def run(self):
         cfg = self.config
         dynamic = isinstance(cfg.game, panel.Current)
@@ -160,15 +168,22 @@ class Controller:
                 "wait_entry": lambda: water_turn(self.page, self.emit),
             }
         cleanup_due = script is not None and cfg.cleanup
+        last_unclaimed_recovery = None
         while True:
             self.page.check()
             try:
                 for _ in range(20):
-                    if not loading(self.page.state()):
+                    initial = self.page.state()
+                    if not loading(initial):
                         break
                     self.page.sleep(0.5)
                 else:
                     raise Stalled("救援页面长时间没有响应")
+                if initial["url"] == PENDING and last_unclaimed_recovery != self.count:
+                    self.clear_unclaimed(script)
+                    last_unclaimed_recovery = self.count
+                    cleanup_due = False
+                    continue
                 if script is not None:
                     if dynamic:
                         script.prepare()
@@ -219,6 +234,16 @@ class Controller:
                     )
                     return
             except CancelSelection:
+                continue
+            except unclaimed.UnclaimedLimit as exc:
+                if last_unclaimed_recovery == self.count:
+                    raise Unsafe("结算后仍提示未确认战斗上限，请手动检查") from exc
+                self.page.pending_entry = False
+                self.page.at_list()
+                unclaimed.open_list(self.page, exc.state, self.emit)
+                self.clear_unclaimed(script)
+                last_unclaimed_recovery = self.count
+                cleanup_due = False
                 continue
             except RoomFull as exc:
                 try:
@@ -301,6 +326,9 @@ def work(kind, config, emit, stop, clock, inspect_image):
         if kind == "preview":
             log("專用 Chrome · 已連線")
             current = page.state()
+            if unclaimed.has_notice(current) or current["url"] == PENDING:
+                log("未确认战斗 · 只读检查未点击")
+                return
             if has_limit(current):
                 log("已达三场救援上限 · 只读检查未点击")
                 return

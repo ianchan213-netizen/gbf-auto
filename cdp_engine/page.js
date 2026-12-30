@@ -217,7 +217,10 @@
     result.more = !!box && box.scrollHeight - box.clientHeight > box.scrollTop+2;
   }
   if (location.hash === '#quest/assist/unclaimed') {
-    result.pending = all('.btn-multi-raid.lis-raid').map(center).filter(Boolean)[0] || null;
+    const entries = all('.btn-multi-raid.lis-raid').filter(visible);
+    result.pending = entries.map(center).find(Boolean) || null;
+    result.pendingReady = !!result.pending || (!entries.length &&
+      /^(?:未確認バトル|Unclaimed Battles)\s*$/im.test(text));
   }
   if ((request === 'top' || request === 'next') && box && location.hash === '#quest/assist' &&
       ((/救援依頼一覧/.test(text) && /救援検索/.test(text)) ||

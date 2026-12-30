@@ -9,10 +9,10 @@ import gbf_auto as legacy
 from raid_session import Stalled, ep_notice, is_finder
 from raid_vision import Unsafe, party_check
 
-from . import finder, panel, water
+from . import finder, panel, unclaimed, water
 from .battle import battle_page, full_turn, water_turn
 from .entry import confirm_entry
-from .page import ASSIST, PENDING, supporter
+from .page import ASSIST, supporter
 
 
 def is_list(state):
@@ -135,23 +135,7 @@ class Siete:
         raise Stalled("等待编成或入场超时")
 
     def cleanup(self):
-        """An explicit option. Only select entries on the exact pending results URL."""
-        self.emit("正在查看未确认战斗")
-        for _ in range(self.opts.unclaimed_max):
-            self.page.navigate(PENDING)
-            self.page.sleep(2.5)
-            state = self.page.state()
-            if state["url"] != PENDING or state["ok"]:
-                raise Unsafe("未能确认未领取列表")
-            if not state["pending"]:
-                break
-            self.page.press(state, "pending")
-            for _ in range(20):
-                self.page.sleep(0.5)
-                if self.page.state()["done"]:
-                    break
-            else:
-                raise Stalled("未能确认结算")
+        unclaimed.clear(self.page, self.opts.unclaimed_max, self.emit)
         self.back()
 
 

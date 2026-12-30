@@ -25,7 +25,7 @@ from raid_session import (
 from raid_vision import Unsafe, VerificationRequired, check_heading
 
 from .idle import IdleWatch
-from . import notice, policy
+from . import notice, policy, unclaimed
 from .browser import ORIGIN, official
 from .limits import BackupLimit, RoomFull, has_limit, is_limit
 from .targets import with_targets
@@ -285,6 +285,7 @@ class Page:
         recovery=False,
         allow_limit=False,
         inspect_refusal=False,
+        allow_unclaimed=False,
     ):
         self.check()
         if request not in {
@@ -339,6 +340,13 @@ class Page:
             self._check_notice(result, inspect_refusal)
         if not self.readonly and not allow_limit and has_limit(result):
             raise BackupLimit("同时救援已达三场")
+        if (
+            not self.readonly
+            and not allow_unclaimed
+            and (result["url"] == ASSIST or supporter(result))
+            and unclaimed.has_notice(result)
+        ):
+            raise unclaimed.UnclaimedLimit(result)
         if self.runtime:
             values = {"turn": result.get("turn")}
             if request in {"list", "panel", "dual", "recent"}:
@@ -352,7 +360,7 @@ class Page:
                 if phase:
                     self.runtime.set_phase(phase)
         paused = self.runtime and (self.runtime.paused or self.runtime.stop_requested)
-        if (request not in {"state", "list", "panel", "recent"} or self.readonly or recovery or allow_limit or self.pending_entry
+        if (request not in {"state", "list", "panel", "recent"} or self.readonly or recovery or allow_limit or allow_unclaimed or self.pending_entry
                 or self._idle_busy or self._idle_suspended or paused
                 or result.get("dialog") or result.get("ok")):
             self.idle.reset()
@@ -400,7 +408,7 @@ class Page:
         image = None
         if (
             notice.FILE.is_file()
-            and not (full or waiting_ok or result.get("problem"))
+            and not (full or waiting_ok or result.get("problem") or unclaimed.has_notice(result))
             and not (result.get("partyDialog") and current_raid_ok(result))
             and (
                 (not result["ok"] and is_limit(result["text"]))
@@ -746,24 +754,24 @@ class Page:
         return True
 
     def dismiss_limit(self, state):
-        return self._dismiss_notice(state, limit=True)
+        return self._dismiss_notice(state, has_limit, allow_limit=True)
 
     def dismiss_full(self, state):
-        return self._dismiss_notice(state, limit=False)
+        return self._dismiss_notice(state, lambda s: s.get("roomFull"), inspect_refusal=True)
 
-    def _dismiss_notice(self, state, *, limit):
+    def dismiss_unclaimed(self, state):
+        return self._dismiss_notice(state, unclaimed.has_notice, allow_unclaimed=True)
+
+    def _dismiss_notice(self, state, matches, **state_options):
         """Guard the foreground notice, not the live list behind it."""
         self._writable()
         if state["url"] != ASSIST and not supporter(state):
             return False
 
-        def matches(snapshot):
-            return has_limit(snapshot) if limit else snapshot.get("roomFull")
-
         if not matches(state) or not state["ok"] or state.get("done"):
             return False
         for _ in range(2):
-            latest = self.state(allow_limit=limit, inspect_refusal=not limit)
+            latest = self.state(**state_options)
             if (
                 not matches(latest)
                 or state.get("rejectedRoom") != latest.get("rejectedRoom")
@@ -823,6 +831,7 @@ class Page:
             or latest.get(field) != state[field]
             or any(latest[k] != state[k] for k in ("url", "epoch", "turn"))
             or (field != "ok" and (latest["ok"] or latest["done"]))
+            or (field == "pending" and (latest["url"] != PENDING or latest.get("dialog")))
             or (field == "full" and (
                 latest["active"] or latest["cutin"] or latest.get("dialog")
                 or latest.get("attack") != state.get("attack")
