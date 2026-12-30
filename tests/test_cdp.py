@@ -1040,7 +1040,8 @@ class OneCycleTests(unittest.TestCase):
             order.append('TURN2')
             return True
 
-        def reload2(timeout=45.0):
+        def reload2(timeout=45.0, *, expected_raid=None):
+            self.assertEqual(expected_raid, 'https://game.granbluefantasy.jp/#raid/1')
             order.append('RELOAD2')
             return {'turn': '2', 'ready': True,
                     'url': 'https://game.granbluefantasy.jp/#raid/1'}
@@ -1064,7 +1065,8 @@ class OneCycleTests(unittest.TestCase):
             click_one_cycle_supporter_ok=mock.patch.object(
                 g, 'click_one_cycle_supporter_ok', side_effect=ok),
             _wait_one_cycle_battle=mock.patch.object(
-                g, '_wait_one_cycle_battle', return_value={'turn': '1', 'ready': True}),
+                g, '_wait_one_cycle_battle', return_value={'turn': '1', 'ready': True,
+                                                          'url': 'https://game.granbluefantasy.jp/#raid/1'}),
             click_one_cycle_full=mock.patch.object(
                 g, 'click_one_cycle_full', side_effect=full),
             _wait_one_cycle_turn2=mock.patch.object(
@@ -1340,8 +1342,9 @@ class OneCycleTests(unittest.TestCase):
     def test_reload_turn2_reloads_before_waiting_for_ready_turn2(self):
         order = []
 
-        def ready(timeout, honor_safe_stop=True, *, handle_processing=False):
+        def ready(timeout, honor_safe_stop=True, *, handle_processing=False, expected_raid=None):
             self.assertTrue(handle_processing)
+            self.assertEqual(expected_raid, 'https://game.granbluefantasy.jp/#raid/1')
             order.append(('ready', timeout, honor_safe_stop))
             return {'url': 'https://game.granbluefantasy.jp/#raid/1',
                     'turn': '2', 'ready': True}
@@ -1353,7 +1356,7 @@ class OneCycleTests(unittest.TestCase):
                                side_effect=lambda before, timeout: order.append(('newdoc', before)) or True), \
              mock.patch.object(g, 'wait_battle_ready', side_effect=ready), \
              mock.patch.object(g, 'check_stop'), mock.patch.object(g, 'log'):
-            st = g._reload_one_cycle_turn2(12.0)
+            st = g._reload_one_cycle_turn2(12.0, expected_raid='https://game.granbluefantasy.jp/#raid/1')
         self.assertEqual(st['turn'], '2')
         self.assertEqual(order[0][0], 'reload')
         self.assertEqual(order[1], ('newdoc', 123))

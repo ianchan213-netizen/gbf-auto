@@ -102,10 +102,10 @@ def protection_rules(kind, options, *, backend, minutes, preset=None, cfg=None):
                 cfg = defaults()
             rows.append(("等待回合", f"{cfg['battle_turn_wait']:g} 秒"))
             if cycle:
+                rows.append(("回合處理中", "確認本場英日文提示和唯一可點的 OK 後，按一次並等待恢復"))
                 if method == "full":
                     rows.extend([
                         ("TURN 2 重新整理後", "先等 45 秒 · 未就緒時繼續監測靜止門檻"),
-                        ("回合處理中", "確認指定日文提示後按 OK，最多 1 次"),
                         ("卡死恢復", "此階段最多刷新 1 次 · 新頁載入後再等 45 秒"),
                     ])
                 if method != "attack":

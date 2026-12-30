@@ -724,7 +724,8 @@ def turn_number(state=None):
         return None
 
 
-def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False, *, handle_processing=False):
+def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False, *,
+                      handle_processing=False, expected_raid=None):
     """等戰鬥畫面出現 FULL 按鈕（＝可以輸入指令），順便取得回合數。
 
     一次 probe 就同時拿到回合／ready／驗證跡象，不再每輪多打一次 innerText。
@@ -734,7 +735,7 @@ def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False, *,
     interval = CFG['poll_min']
     set_phase('wait_ready')
     dismissed = refreshed = extended = False
-    raid = None
+    raid = expected_raid
     unconfirmed_since = None
     if handle_processing:
         idle = _IDLE_WATCH
@@ -750,7 +751,7 @@ def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False, *,
         if handle_processing:
             url = st.get('url') or ''
             if st.get('result') or (url and not re.fullmatch(
-                    r'https://game[.]granbluefantasy[.]jp/#raid(?:_multi)?/[0-9]+', url)):
+                    r'https://game[.]granbluefantasy[.]jp/#raid(?:_multi)?/[0-9]+/?', url)):
                 return None
             if not url:
                 if time.time() >= deadline:
@@ -758,6 +759,7 @@ def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False, *,
                 sleep_i(interval)
                 continue
             if raid and raid != url:
+                log('！單次流程：重新整理後戰鬥編號已改變，未點擊 OK')
                 return None
             raid = url
             st['text'] = read_text()
@@ -2772,7 +2774,7 @@ def _recover_refreshed_turn_one(url):
 
 
 def _processing_ok(url):
-    if not re.fullmatch(r'https://game\.granbluefantasy\.jp/#raid(?:_multi)?/[0-9]+', url):
+    if not re.fullmatch(r'https://game\.granbluefantasy\.jp/#raid(?:_multi)?/[0-9]+/?', url):
         return None
     return evaluate(r"""
     (() => {
@@ -2781,11 +2783,14 @@ def _processing_ok(url):
       const processing = text => {
         const s = text.replace(/[\s\u200b\u200e\u200f]/g, '');
         if (/^ターン処理待機直前のターンを処理中です[。.]?(?:OK)?$/i.test(s)) return true;
+        // The header and OK can be images. Always require the complete message.
+        if (/^(?:Processing)?Waitingfor(?:the)?lastturntobeprocessed(?:\.{1,3}|…)?(?:OK)?$/i.test(s)) return true;
         const body = s.replace(/^(?:TurnProcessing|ProcessingTurn|WaitingforTurn(?:Processing)?|TurninProgress)/i, '');
         return /^(?:Thepreviousturnis(?:still)?beingprocessed|Processing(?:the)?previousturn)[.]{0,3}(?:OK)?$/i.test(body);
       };
       for (const ok of document.querySelectorAll(__OK__)) {
         const r = ok.getBoundingClientRect();
+        if (r.width <= 1 || r.height <= 1 || ok.matches(':disabled,[aria-disabled="true"],.disabled,.disable')) continue;
         const x = Math.round(r.left+r.width/2), y = Math.round(r.top+r.height/2);
         const hit = document.elementFromPoint(x,y);
         if (!hit || !ok.contains(hit)) continue;
@@ -2805,7 +2810,7 @@ def _processing_ok(url):
     """.replace('__URL__', _jstr(url)).replace('__OK__', _jstr(CFG['ok_sel'])))
 
 
-def _reload_one_cycle_turn2(timeout=45.0):
+def _reload_one_cycle_turn2(timeout=45.0, *, expected_raid=None):
     """到 TURN 2 後 reload 停掉 FULL AUTO，再等回到可操作的 TURN >= 2 戰鬥畫面。"""
     check_stop()
     before = document_token()
@@ -2814,7 +2819,8 @@ def _reload_one_cycle_turn2(timeout=45.0):
         log('！單次流程：reload 後等不到新的 document')
         return None
     try:
-        st = wait_battle_ready(timeout, honor_safe_stop=False, handle_processing=True)
+        st = wait_battle_ready(timeout, honor_safe_stop=False, handle_processing=True,
+                               expected_raid=expected_raid)
     finally:
         _IDLE_WATCH.reset()
     if not st:
@@ -3158,6 +3164,7 @@ def _direct_attack_round(url, method):
 
     log('單次流程：TURN 1 已按 ATTACK 一次，等待本場結算或 TURN 2')
     deadline = time.monotonic() + CFG['battle_turn_wait']
+    dialogs = _CycleDialogWait()
     next_sent = saw_result = False
     turn2_since = None
     while time.monotonic() < deadline:
@@ -3175,7 +3182,12 @@ def _direct_attack_round(url, method):
                 return '單次流程完成：進場 → ATTACK → 結算'
         elif current and (current != url or saw_result):
             return '單次流程中止：ATTACK 後已離開原戰鬥，未進入下一輪'
-        elif current and not next_sent and not st.get('dialog'):
+        elif current and not next_sent and st.get('dialog'):
+            turn2_since = None
+            if not dialogs.wait(url, time.monotonic(), allow_processing=True):
+                return '單次流程中止：ATTACK 後彈窗未解除，未重複攻擊'
+        elif current and not next_sent:
+            dialogs.clear()
             if st.get('full_active'):
                 return '單次流程中止：偵測到 FULL 已開啟，停止直接攻擊'
             # A victory can auto-navigate or expose a result button on the raid.
@@ -3379,7 +3391,7 @@ def _run_one_cycle_round(target, *, method='full'):
         reload('全局規則 · 入場 30% 機率刷新一次')
         if before is not None and not wait_new_document(before, 20.0):
             return '單次流程中止：等不到戰鬥畫面'
-        st = _wait_one_cycle_battle(45.0)
+        st = _wait_one_cycle_battle(45.0, processing_raid=battle_url)
         if not st or (battle_url and st.get('url') != battle_url):
             return '單次流程中止：等不到戰鬥畫面'
     log('單次流程：戰鬥畫面 ready（TURN %s）-> 按 FULL AUTO，等 TURN 2' % st.get('turn'))
@@ -3395,7 +3407,7 @@ def _run_one_cycle_round(target, *, method='full'):
         return '單次流程中止：未到 TURN 2'
     check_stop()
     log('單次流程：已到 TURN 2 -> reload 停 FULL AUTO')
-    st = _reload_one_cycle_turn2(45.0)
+    st = _reload_one_cycle_turn2(45.0, expected_raid=battle_url)
     if st and battle_url and st.get('url') != battle_url:
         return '單次流程中止：戰鬥已變更，取消撤退'
     if not st:

@@ -106,6 +106,22 @@ class DirectCycleTests(unittest.TestCase):
         self.assertGreaterEqual(self.t, 1)
         self.assertEqual(self.actions, ["OK", "ATTACK"])
 
+    def test_processing_after_attack_clicks_only_that_ok_then_waits_for_result(self):
+        self.after_attack = {"url": RAID, "dialog": True}
+        with patch.object(g, "_processing_ok", return_value=POINT) as locate:
+            self.assertIn("單次流程完成", self.play())
+        self.assertTrue(all(call.args == (RAID,) for call in locate.call_args_list))
+        self.assertEqual(self.actions, ["OK", "ATTACK", "turn processing OK"])
+        self.assertEqual(g.BATTLES_DONE, 1)
+
+    def test_processing_guard_cancels_if_page_changes_before_click(self):
+        self.after_attack = {"url": RAID, "dialog": True}
+        points = iter([POINT])
+        with patch.object(g, "_processing_ok", side_effect=lambda url: next(points, None)):
+            self.assertIn("中止", self.play("attack_retreat"))
+        self.assertEqual(self.actions, ["OK", "ATTACK"])
+        self._open_raid_menu_and_click_retreat.assert_not_called()
+
     def test_turn_two_stops_without_retirement_by_default(self):
         self.after_attack = dict(ATTACK, turn="2")
         self.assertIn("未撤退", self.play(loop=True))
@@ -241,5 +257,6 @@ class SavedMethods(unittest.TestCase):
             rules = dict(run_rules("preset", {}, **args))
             self.assertIn("ATTACK", rules["戰鬥方式"])
             protections = dict(protection_rules("preset", {}, **args))
+            self.assertIn("英日文", protections["回合處理中"])
             self.assertNotIn("全局戰鬥刷新", protections)
             self.assertEqual("撤退逾時" in protections, method == "attack_retreat")
