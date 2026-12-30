@@ -12,7 +12,7 @@ from raid_vision import Unsafe, party_check
 from . import finder, panel, unclaimed, water
 from .battle import battle_page, full_turn, water_turn
 from .entry import confirm_entry
-from .page import ASSIST, supporter
+from .page import ASSIST, current_raid_ok, supporter
 
 
 def is_list(state):
@@ -108,8 +108,17 @@ class Siete:
             if self.handle_limit(state):
                 return False
             text = state["text"]
-            if "サポーター" in text:
+            if not confirmed and state.get("partyBp") and current_raid_ok(state):
+                page.confirm_current_raid(state)
+                confirmed = True
+                self.emit(f"{name} · 已确认当前编成，等待入场")
+                continue
+            if supporter(state) and "サポーター" in text:
                 if not confirmed and state["ok"]:
+                    if state.get("controlsBlocked") or state.get("okDialog") is not None or (
+                        state.get("dialog") and not state.get("partyDialog")
+                    ):
+                        raise Unsafe("选人页出现其他弹窗，未点参战 OK")
                     try:
                         page.press(state, "ok")
                     except TimeoutError:

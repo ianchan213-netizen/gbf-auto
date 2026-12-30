@@ -21,12 +21,12 @@
     const pts = all(selector).map(center).filter(Boolean);
     return pts.length === 1 ? pts[0] : null;
   };
-  const control = (selector, label) => {
+  const control = (selector, ...labels) => {
     let matches = all(selector).filter(visible);
     if (!matches.length) {
       matches = all('button,a,[role="button"],[class*="btn-"],[data-buton-name],[data-button-name]').filter(el =>
-        (el.textContent.trim() === label || el.getAttribute('data-buton-name') === label ||
-          el.getAttribute('data-button-name') === label) && visible(el)
+        [el.textContent.trim(), el.getAttribute('data-buton-name'), el.getAttribute('data-button-name')]
+          .some(value => labels.includes(value)) && visible(el)
       );
     }
     // A label nested in a button can expose its parent's exact same click target.
@@ -66,15 +66,22 @@
     refresh: uniquePoint('.btn-search-refresh'),
   };
   if (/^#quest\/supporter(?:_raid)?\//.test(location.hash)) {
-    const cancel = control('.btn-usual-cancel', 'Cancel');
+    const cancel = control('.btn-usual-cancel', 'Cancel', 'キャンセル');
     result.cancel = cancel.point;
     result.controlsBlocked = ok.blocked || cancel.blocked;
     // Some layouts put the entire party panel in a popup. An unrelated
     // confirmation over the party must never inherit the background EP text.
-    result.partyDialog = !!(popup && cancel.point && !singleOK &&
-      document.elementFromPoint(...cancel.point)?.closest(popupSelector) === popup &&
-      /(?:EP|BP)\s*[:：]?\s*\d+\s*(?:>>|→|»)/i.test(popup.innerText || '') &&
-      /Drop Items|Auto Select|ドロップアイテム|自動選択/i.test(popup.innerText || ''));
+    const pairedPopup = popup && cancel.point && !singleOK &&
+      document.elementFromPoint(...cancel.point)?.closest(popupSelector) === popup;
+    const partyText = ((pairedPopup ? popup.innerText : !result.dialog ? text : '') || '').normalize('NFKC');
+    const japaneseParty = /アイテム情報|ドロップアイテム|おまかせ編成|自動選択/.test(partyText);
+    result.partyDialog = !!(pairedPopup &&
+      /(?:EP|BP)\s*:?\s*\d+\s*(?:>>|→|»)/i.test(partyText) &&
+      (japaneseParty || /Drop Items|Auto Select/i.test(partyText)));
+    if (japaneseParty && ok.point && cancel.point && !result.controlsBlocked) {
+      const costs = [...partyText.matchAll(/\bBP\s*:?\s*(\d+)\s*(?:>>|→|»)\s*(\d+)/gi)];
+      if (costs.length === 1) result.partyBp = costs[0].slice(1).map(Number);
+    }
   }
   const cards = all('div.btn-multi-raid');
   const field = (el, sel) => (one(sel,el)?.textContent || '').trim();

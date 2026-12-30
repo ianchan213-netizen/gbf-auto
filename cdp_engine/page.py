@@ -589,6 +589,8 @@ class Page:
             raise TargetChanged("出现应援提示，重新检查")
         if direct_entry and (self.pending_entry or not current_raid_ok(guard)):
             raise Unsafe("参战 OK 不再可用或已确认，未点击")
+        if direct_entry and guard.get("partyBp") != state.get("partyBp"):
+            raise Unsafe("参战 BP 已变化或无法核实，未点击")
         checked = (
             "url",
             "epoch",

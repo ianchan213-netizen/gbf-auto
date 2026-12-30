@@ -111,6 +111,43 @@ class DirectEntryTests(unittest.TestCase):
             self.confirm()
         self.p.tab.send.assert_not_called()
 
+    def test_japanese_entry_ignores_background_updates_and_presses_once(self):
+        first = compact(
+            text="サポーター\nBP: 2 → 0\nアイテム情報\nLoading friend list",
+            partyBp=[2, 0], dialog=True, partyDialog=True,
+        )
+        fresh = first | {"text": "サポーター\nBP: 2 → 0\nアイテム情報\nFriend list loaded"}
+        self.p.tab.evaluate.side_effect = [first, fresh, fresh, state()]
+        with patch("cdp_engine.siete.full_turn") as full:
+            self.assertTrue(siete.CurrentFinder(self.p, JP, Mock()).enter(
+                False, seofon=False, name="黒銀の翼HL"
+            ))
+        full.assert_called_once()
+        self.assertEqual(inputs(self.p.tab), [
+            ("mousePressed", 411, 701), ("mouseReleased", 411, 701),
+        ])
+
+    def test_japanese_entry_stops_when_raid_cost_or_foreground_changes(self):
+        first = compact(
+            text="サポーター\nBP: 2 → 0\nアイテム情報",
+            partyBp=[2, 0], dialog=True, partyDialog=True,
+        )
+        for fresh in (
+            first | {"url": first["url"] + "9"},
+            first | {"partyBp": [2, 1]},
+            first | {"partyBp": None},
+            first | {"partyDialog": False, "okDialog": "別の確認"},
+            {"verification": True},
+        ):
+            with self.subTest(fresh=fresh):
+                self.p.tab.evaluate.side_effect = [first] + [fresh] * 5
+                with self.assertRaises(Unsafe):
+                    siete.CurrentFinder(self.p, JP, Mock()).enter(
+                        False, seofon=False, name="黒銀の翼HL"
+                    )
+                self.assertFalse(self.p.pending_entry)
+                self.p.tab.send.assert_not_called()
+
     @unittest.skipUnless(os.environ.get("WAMDUS_IMAGE"), "compact Wamdus screenshot")
     def test_wamdus_replay_at_reported_size(self):
         with Image.open(os.environ["WAMDUS_IMAGE"]) as src:
