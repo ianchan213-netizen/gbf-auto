@@ -3,6 +3,7 @@
 from desk_language import DisplayVar, trad
 from desk_theme import Palette as C
 from cdp_engine.idle import IDLE_MIN_SECONDS, IDLE_MAX_SECONDS
+from gbf_config import CYCLE_METHODS
 import time
 
 
@@ -53,14 +54,22 @@ def run_rules(kind, options, *, minutes, backend, preset=None):
                 rows.append(("人數／HP 門檻", " · ".join(
                     f"{count} 人基準 → {hp}%" for count, hp in preset[f"hp_thresholds_{n}"])))
         else:
-            rows.append(("流程", "單次撤退" if preset["mode"] == "once" else "循環撤退"))
+            rows.append(("流程", "執行一輪" if preset["mode"] == "once" else "迴圈執行"))
+            rows.append(("戰鬥方式", CYCLE_METHODS[preset.get("one_cycle_method", "full")]))
             if preset["mode"] == "loop":
                 rows.append(("定時休息後續行", "複查本場結算後繼續原關卡"
                              if preset.get("_auto_resume") else "關閉，需手動繼續"))
         if preset["mode"] == "presets":
             rows.append(("捲動上限", str(preset["list_scroll_max"])))
     game = getattr(options, "game", options)
-    if kind in ("join", "preview") and hasattr(game, "tiered"):
+    if kind in ("join", "preview") and getattr(game, "dual", False) is True:
+        from cdp_engine.dual import RULE
+        rows.extend([("選房規則", "雙 Boss · Finder 4 ↔ 3 · 未滿 6 人"),
+                     ("人數／HP 門檻", RULE),
+                     ("戰鬥方式", "沿用目前編成，應援完成或到 TURN 2 回到 Finder"),
+                     ("三場上限等待", f"{game.max3_rest[0]}–{game.max3_rest[1]} 秒"),
+                     ("列表捲動上限", str(game.list_scroll_max))])
+    elif kind in ("join", "preview") and hasattr(game, "tiered"):
         rows.extend([("選房規則", "依人數分檔檢查 HP" if game.tiered else "首個可確認的未滿房間"),
                      ("水隊檢查", "開啟" if game.water else "關閉"),
                      ("三場上限等待", f"{game.max3_rest[0]}–{game.max3_rest[1]} 秒"),
@@ -86,20 +95,34 @@ def protection_rules(kind, options, *, backend, minutes, preset=None, cfg=None):
     """Describe protections used by this run; never change their settings."""
     rows = []
     if kind in ("join", "preset"):
-        rows.append(("全局戰鬥刷新", "進本後 30% 機率刷新 1 次；TURN 1 FULL 後隨機 10–15 秒刷新 1 次"))
-        rows.append(("靜止刷新", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒 · 畫面變化後重新計時"))
+        cycle = kind == "preset" and (preset or {}).get("mode") in ("once", "loop")
+        method = preset.get("one_cycle_method", "full") if cycle else "full"
+        rotating = kind == "join" and getattr(getattr(options, "game", options), "dual", False) is True
+        if rotating:
+            rows.extend([("雙 Boss 入場", "第 4 欄開 FULL，第 3 欄先重新整理一次，沒有應援就開 FULL"),
+                         ("應援優先", "看到 Salute 或「応援する」按一次，確認彈窗關閉就回 Finder")])
+        elif method == "full":
+            rows.append(("全局戰鬥刷新", "進本後 30% 機率刷新 1 次；TURN 1 FULL 後隨機 10–15 秒刷新 1 次"))
+        else:
+            rows.append(("直接攻擊", "TURN 1 按一次 ATTACK，不開 FULL，不重按"))
+            rows.append(("未擊倒時", "停在 TURN 2 提醒" if method == "attack" else "確認 TURN 2 後撤退"))
+        if not rotating:
+            rows.append(("靜止刷新", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒 · 畫面變化後重新計時"))
         if kind == "preset":
             if cfg is None:
                 from gbf_config import defaults
                 cfg = defaults()
             rows.append(("等待回合", f"{cfg['battle_turn_wait']:g} 秒"))
-            if (preset or {}).get("mode") in ("once", "loop"):
-                rows.extend([
-                    ("TURN 2 重新整理後", "先等 45 秒 · 未就緒時繼續監測靜止門檻"),
-                    ("回合處理中", "確認指定日文提示後按 OK，最多 1 次"),
-                    ("卡死恢復", "此階段最多刷新 1 次 · 新頁載入後再等 45 秒"),
-                    ("撤退逾時", "選單 30 秒 · 確認視窗 10 秒"),
-                ])
+            if cycle:
+                rows.append(("回合處理中", "確認本場英日文提示和唯一可點的 OK 後，按一次並等待恢復"))
+                if method == "full":
+                    rows.extend([
+                        ("TURN 2 重新整理後", "先等 45 秒 · 未就緒時繼續監測靜止門檻"),
+                        ("卡死恢復", "此階段最多刷新 1 次 · 新頁載入後再等 45 秒"),
+                    ])
+                if method != "attack":
+                    rows.append(("撤退逾時", "選單 30 秒 · 確認視窗 10 秒 · 等待撤退完成 20 秒"))
+                    rows.append(("撤退確認", "同一場的原按鈕持續可點 2 秒才補點一次，Next 只按一次"))
             else:
                 lo, hi = cfg["max3_rest"]
                 rows.extend([

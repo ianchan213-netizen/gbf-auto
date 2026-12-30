@@ -98,9 +98,11 @@ class CycleControlsTests(unittest.TestCase):
             disabled:false, quest:104061, type:3, parentElement:null,
             contains: other => other === ok,
             getBoundingClientRect: () => ({width:190, height:48,left:226,top:609}),
-            matches: sel => sel === '.btn-usual-ok[data-quest-id="'+ok.quest+'"][data-type-id="'+ok.type+'"]',
+            matches: sel => sel === '.btn-usual-ok' ||
+              sel === '.btn-usual-ok[data-quest-id="'+ok.quest+'"][data-type-id="'+ok.type+'"]',
             closest: () => ok.disabled ? ok : null, getAttribute: () => null, hasAttribute: () => false};
         const popup={visible:true,nodeType:1,classList:{contains:()=>false},
+            matches:()=>false, querySelectorAll:()=>buttons,
             innerText:'Retreat Confirmation\nOK',querySelector:()=>ok, contains:()=>false,
             getBoundingClientRect:ok.getBoundingClientRect,getAttribute:()=>null,hasAttribute:()=>false};
         let buttons=[ok], dialogs=[], hit=ok;
@@ -115,12 +117,39 @@ class CycleControlsTests(unittest.TestCase):
         hit=null; assert.equal(eval(entry), null); hit=ok;
         location.href=target+'2'; assert.equal(eval(entry), null); location.href=target;
         dialogs=[popup]; assert.equal(eval(entry),null);
+        assert.equal(eval(retreat),null);
+        location.hash='#raid/1234567890';
+        location.href='https://game.granbluefantasy.jp/'+location.hash;
+        document.querySelectorAll=s=>s.includes('.pop-result-withdraw')?dialogs:
+            s.startsWith('#js-turn')?[{className:'num-info3'}]:[];
         for (const text of ['Retreat Confirmation', 'Are you sure you want to retreat?', '撤退確認']) {
-            popup.innerText=text+'\nOK'; assert.deepEqual(eval(retreat),{x:321,y:633});
+            popup.innerText=text+'\nOK';
+            assert.deepEqual(eval(retreat),{x:321,y:633,epoch:9,url:location.href,
+                turn:'3',label:'OK',message:text+' OK'});
         }
         for (const text of ['OK','Cannot retreat now','Use an item?','Restore AP?']) {
             popup.innerText=text; assert.equal(eval(retreat),null);
         }
+        // The screenshot has Cancel and Retreat. The latter need not have the OK class.
+        const warning = 'Retreat\nLoot Collected\n0 0 0 0 0\nIf you retreat, the items, rupies, and EXP that\n' +
+                        'you collected will be lost.\nCancel\nRetreat';
+        popup.innerText=warning;
+        const retreatButton = {...ok,innerText:'Retreat',className:'btn-red-m',matches:()=>false,
+           closest:()=>null,getBoundingClientRect:()=>({width:190,height:44,left:315,top:331})};
+        ok.innerText='Cancel';
+        buttons=[ok,retreatButton];
+        document.elementFromPoint=(x,y)=>x===410?retreatButton:ok;
+        const action=eval(retreat);
+        assert.equal(action.label,'Retreat');
+        assert.deepEqual([action.x,action.y],[410,353]);
+        ok.innerText='OK';
+        assert.equal(eval(retreat),null);
+        ok.innerText='Cancel';
+        retreatButton.visible=false; assert.equal(eval(retreat),null); retreatButton.visible=true;
+        document.elementFromPoint=()=>ok; assert.equal(eval(retreat),null);
+        document.elementFromPoint=()=>retreatButton;
+        popup.innerText='Retreat\nLoot Collected\nUse an item?\nCancel\nRetreat';
+        assert.equal(eval(retreat),null);
         """
         subprocess.run(["node", "-e", script], check=True, encoding="utf-8",
                        input=json.dumps([entry, retreat, TARGET]))

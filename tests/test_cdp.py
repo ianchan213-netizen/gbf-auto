@@ -350,7 +350,9 @@ class FakeTab(object):
         self.expressions.append(expression)
         # Only classify the operation itself. Common helper definitions also mention raid cards.
         expression = expression.replace(g.INTERACTABLE_JS, '')
-        if 'performance.timeOrigin' in expression:
+        # Only the stand-alone document-token read returns a number. A battle
+        # probe now includes the same field alongside TURN and Salute.
+        if expression.strip() == 'performance.timeOrigin':
             return self.time_origin
         # 新版把「讀網址」與「讀標題」合併成一次呼叫（GBF_INFO_JS），
         # 這裡要排在單獨的 location.href / document.title 之前判斷。
@@ -990,7 +992,8 @@ class OneCycleTests(unittest.TestCase):
         self.assertIn('.pop-usual', g.RETREAT_CONFIRM_POINT_JS)
         self.assertIn('撤退確認', g.RETREAT_CONFIRM_POINT_JS)
         self.assertIn('pop-result-withdraw', g.RETREAT_CONFIRM_POINT_JS)
-        self.assertIn("querySelector('.btn-usual-ok')", g.RETREAT_CONFIRM_POINT_JS)
+        self.assertIn("matches('.btn-usual-ok')", g.RETREAT_CONFIRM_POINT_JS)
+        self.assertIn('hits.size === 1', g.RETREAT_CONFIRM_POINT_JS)
         self.assertIn('querySelectorAll(__SEL__)', g.RAID_MENU_POINT_JS)
         self.assertNotIn('__visible(pop)', g.RETREAT_MENU_POINT_JS)
         self.assertNotIn('__visible(box)', g.RETREAT_CONFIRM_POINT_JS)
@@ -1040,7 +1043,8 @@ class OneCycleTests(unittest.TestCase):
             order.append('TURN2')
             return True
 
-        def reload2(timeout=45.0):
+        def reload2(timeout=45.0, *, expected_raid=None):
+            self.assertEqual(expected_raid, 'https://game.granbluefantasy.jp/#raid/1')
             order.append('RELOAD2')
             return {'turn': '2', 'ready': True,
                     'url': 'https://game.granbluefantasy.jp/#raid/1'}
@@ -1053,7 +1057,7 @@ class OneCycleTests(unittest.TestCase):
             order.append('確認OK')
             return True
 
-        def next_result(timeout=20.0):
+        def next_result(timeout=20.0, *, expected_raid=''):
             order.append('NEXT')
             return 'https://game.granbluefantasy.jp/#result/empty/1'
 
@@ -1064,7 +1068,8 @@ class OneCycleTests(unittest.TestCase):
             click_one_cycle_supporter_ok=mock.patch.object(
                 g, 'click_one_cycle_supporter_ok', side_effect=ok),
             _wait_one_cycle_battle=mock.patch.object(
-                g, '_wait_one_cycle_battle', return_value={'turn': '1', 'ready': True}),
+                g, '_wait_one_cycle_battle', return_value={'turn': '1', 'ready': True,
+                                                          'url': 'https://game.granbluefantasy.jp/#raid/1'}),
             click_one_cycle_full=mock.patch.object(
                 g, 'click_one_cycle_full', side_effect=full),
             _wait_one_cycle_turn2=mock.patch.object(
@@ -1075,7 +1080,7 @@ class OneCycleTests(unittest.TestCase):
                 g, '_open_raid_menu_and_click_retreat', side_effect=retreat),
             _wait_retreat_confirm_or_left=mock.patch.object(
                 g, '_wait_retreat_confirm_or_left',
-                return_value=('confirm', {'x': 10, 'y': 20})),
+                return_value=('confirm', {'x': 10, 'y': 20, 'label': 'OK', 'url': 'https://game.granbluefantasy.jp/#raid/1'})),
             _wait_left_battle=mock.patch.object(g, '_wait_left_battle', return_value=True),
             _click_retire_next_and_wait_result=mock.patch.object(
                 g, '_click_retire_next_and_wait_result', side_effect=next_result),
@@ -1105,7 +1110,8 @@ class OneCycleTests(unittest.TestCase):
                                  'NEXT'])
         started_mocks['click_viewport'].assert_called_once_with(
             10, 20, jit=0, label='retreat confirm OK', guard=mock.ANY)
-        started_mocks['_click_retire_next_and_wait_result'].assert_called_once_with()
+        started_mocks['_click_retire_next_and_wait_result'].assert_called_once_with(
+            expected_raid='https://game.granbluefantasy.jp/#raid/1')
         self.assertEqual(reason, '單次流程完成：進場 → FULL AUTO → TURN 2 → 撤退 → Next')
 
     def test_retire_next_js_only_targets_the_result_button_inside_retire_box(self):
@@ -1135,7 +1141,7 @@ class OneCycleTests(unittest.TestCase):
              mock.patch.object(g, 'log'):
             url = g._click_retire_next_and_wait_result(timeout=5.0)
         self.assertEqual(url, 'https://game.granbluefantasy.jp/#result/empty/1')
-        click.assert_called_once_with(100, 200, jit=2, label='retire Next')
+        click.assert_called_once_with(100, 200, jit=0, label='retire Next', guard=mock.ANY)
 
     def test_retire_next_timeout_without_button_never_opens_menu_or_result(self):
         with mock.patch.object(g, 'battle_state', return_value={
@@ -1159,7 +1165,7 @@ class OneCycleTests(unittest.TestCase):
              mock.patch.object(g, 'sleep_i', return_value=True), \
              mock.patch.object(g, 'log', return_value=None):
             self.assertIsNone(g._click_retire_next_and_wait_result(timeout=0.0))
-        click.assert_called_once_with(3, 4, jit=2, label='retire Next')
+        click.assert_called_once_with(3, 4, jit=0, label='retire Next', guard=mock.ANY)
 
     def test_retire_next_skips_click_when_already_on_result_page(self):
         url = 'https://game.granbluefantasy.jp/#result/empty/1'
@@ -1340,8 +1346,9 @@ class OneCycleTests(unittest.TestCase):
     def test_reload_turn2_reloads_before_waiting_for_ready_turn2(self):
         order = []
 
-        def ready(timeout, honor_safe_stop=True, *, handle_processing=False):
+        def ready(timeout, honor_safe_stop=True, *, handle_processing=False, expected_raid=None):
             self.assertTrue(handle_processing)
+            self.assertEqual(expected_raid, 'https://game.granbluefantasy.jp/#raid/1')
             order.append(('ready', timeout, honor_safe_stop))
             return {'url': 'https://game.granbluefantasy.jp/#raid/1',
                     'turn': '2', 'ready': True}
@@ -1353,7 +1360,7 @@ class OneCycleTests(unittest.TestCase):
                                side_effect=lambda before, timeout: order.append(('newdoc', before)) or True), \
              mock.patch.object(g, 'wait_battle_ready', side_effect=ready), \
              mock.patch.object(g, 'check_stop'), mock.patch.object(g, 'log'):
-            st = g._reload_one_cycle_turn2(12.0)
+            st = g._reload_one_cycle_turn2(12.0, expected_raid='https://game.granbluefantasy.jp/#raid/1')
         self.assertEqual(st['turn'], '2')
         self.assertEqual(order[0][0], 'reload')
         self.assertEqual(order[1], ('newdoc', 123))
@@ -1413,7 +1420,8 @@ class OneCycleTests(unittest.TestCase):
     def test_loop_runs_until_safe_stop_after_completed_round(self):
         rounds = {'n': 0}
 
-        def fake_round(target):
+        def fake_round(target, *, method):
+            self.assertEqual(method, 'full')
             rounds['n'] += 1
             return '單次流程完成：進場 → FULL AUTO → TURN 2 → 撤退'
 
@@ -1437,7 +1445,8 @@ class OneCycleTests(unittest.TestCase):
     def test_loop_reopens_result_until_entry_is_triggered(self):
         calls = {'rounds': 0, 'done': 0}
 
-        def fake_round(target):
+        def fake_round(target, *, method):
+            self.assertEqual(method, 'full')
             calls['rounds'] += 1
             if calls['rounds'] == 2:
                 return '單次流程未開始：等不到助戰頁'
@@ -1474,7 +1483,7 @@ class OneCycleTests(unittest.TestCase):
              mock.patch.object(g, 'stop_requested', return_value=False), \
              mock.patch.object(g, 'log'):
             reason = g.run_one_cycle(loop=True)
-        run_round.assert_called_once_with(g.ONE_CYCLE_URL)
+        run_round.assert_called_once_with(g.ONE_CYCLE_URL, method='full')
         open_result.assert_not_called()
         self.assertIn('中止', reason)
 
@@ -1990,7 +1999,7 @@ class FreshUserTests(unittest.TestCase):
              mock.patch.object(g, 'run') as normal_run:
             reason = self._session(one_cycle=True, one_cycle_loop=True)
         self.assertIn('單次流程完成', reason)
-        one.assert_called_once_with(url=None, loop=True, cycle_clock=None, auto_resume=False)
+        one.assert_called_once_with(url=None, loop=True, cycle_clock=None, auto_resume=False, method='full')
         cleanup.assert_not_called()
         normal_run.assert_not_called()
 

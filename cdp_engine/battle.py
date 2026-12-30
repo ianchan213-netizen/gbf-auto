@@ -7,7 +7,7 @@ from raid_session import Stalled
 from raid_vision import Unsafe
 from battle_refresh import BattleRefresh
 
-from . import policy
+from . import policy, salute
 from .page import TargetChanged
 
 PERCIVAL = policy.PERCIVAL
@@ -19,6 +19,14 @@ def percival_cutin(text):
 
 def battle_page(state):
     return bool(re.match(r"^raid(?:_multi)?(?:/|$)", urlsplit(state["url"]).fragment))
+
+
+def salute_if_present(page, state, emit):
+    try:
+        return salute.acknowledge(state, read=page.state, press=page.press_salute,
+                                  sleep=page.sleep, emit=emit)
+    except salute.SaluteError as exc:
+        raise Unsafe(str(exc)) from exc
 
 
 def full_turn(page, emit, *, skip_cutin, initial=None):
@@ -50,6 +58,11 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
             continue
         if battle_url is not None and state["url"] != battle_url:
             raise Unsafe("战斗已切换，未继续操作")
+        if state.get("salute"):
+            if salute_if_present(page, state, emit):
+                return
+            state = None
+            continue
         if state.get("ok"):
             raise Unsafe("战斗出现未预期的确认窗口")
         if state["epoch"] == old_document:
@@ -127,6 +140,8 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
                 if fresh["done"]:
                     emit("已确认结算")
                     return
+                if fresh["url"] == battle_url and salute_if_present(page, fresh, emit):
+                    return
                 if (not battle_page(fresh) or fresh["url"] != battle_url
                         or fresh["epoch"] != state["epoch"] or fresh.get("ok")
                         or fresh.get("dialog")):
@@ -139,6 +154,8 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
                         break
                 else:
                     raise Stalled("攻击后刷新未完成")
+                if fresh["url"] == battle_url and salute_if_present(page, fresh, emit):
+                    return
                 emit("刷新完成 · 返回救援列表")
                 from .page import ASSIST
                 page.navigate(ASSIST)
@@ -205,6 +222,10 @@ def water_turn(page, emit):
             raise Unsafe("水大巴未进入预期战斗页")
         if battle_url is not None and state["url"] != battle_url:
             raise Unsafe("战斗已切换，停止水大巴操作")
+        if state.get("salute"):
+            if salute_if_present(page, state, emit):
+                return
+            continue
         if state["ok"] or state.get("dialog"):
             raise Unsafe("战斗出现未知确认框")
         if state["epoch"] == previous_epoch:

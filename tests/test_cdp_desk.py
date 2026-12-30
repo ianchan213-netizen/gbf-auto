@@ -633,6 +633,7 @@ class RaidFlowTests(unittest.TestCase):
         ui = MagicMock()
         ui.backend.get.return_value = "cdp"
         ui.follow_tiers.get.return_value = True
+        ui.dual_finder.get.return_value = False
         ui.water_profile.get.return_value = False
         ui.low.get.return_value = 175
         ui.list_scroll_max.get.return_value = 8

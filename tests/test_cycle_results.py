@@ -1,7 +1,7 @@
 """Offline replays of the quest result transition and the next quest entry."""
 
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 import gbf_cdp as g
 from cdp_engine import policy
@@ -64,7 +64,14 @@ class CycleResultTests(unittest.TestCase):
         self.battle_state.side_effect = state
         self.read_text.side_effect = lambda: "Loading..." if self.now < 2 else ENGLISH
         self.assertEqual(g._click_retire_next_and_wait_result(4), EMPTY)
-        self.click_viewport.assert_called_once_with(9, 15, jit=2, label="retire Next")
+        self.click_viewport.assert_called_once_with(9, 15, jit=0, label="retire Next", guard=ANY)
+        guard = self.click_viewport.call_args.kwargs["guard"]
+        self.assertFalse(guard(9, 15))  # already at the result
+        self.page_url.return_value = RAID
+        self.assertTrue(guard(9, 15))
+        self.assertFalse(guard(10, 15))
+        self.retire_next_point.return_value = None
+        self.assertFalse(guard(9, 15))
         self.cdp_call.assert_not_called()
 
     def test_auto_transition_while_waiting_for_next(self):

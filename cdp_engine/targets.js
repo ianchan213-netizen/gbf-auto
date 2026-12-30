@@ -48,3 +48,39 @@ const __hitPoint = function (el) {
   return null;
 };
 const __interactable = function (el) { return __hitPoint(el) !== null; };
+
+// Read only the participant-support dialog. Never use a generic battle OK
+// or coordinates carried over from a different page.
+const __salute = function () {
+  if (!/^#raid(?:_multi)?\/\d+\/?$/.test(location.hash)) return null;
+  const compact = s => (s || '').normalize('NFKC').replace(/[\s\u200B-\u200F]/g,'').toLowerCase();
+  const selector = '.pop-show,.pop-usual,.prt-popup,[role="dialog"]';
+  const controls = 'button,a,[role="button"],[class*="btn-"],[data-button-name],[data-buton-name]';
+  const found = new Map();
+  let lang = null;
+  for (const box of document.querySelectorAll(selector)) {
+    if (!__displayed(box)) continue;
+    const body = compact(box.innerText);
+    const en = /^saluteparticipants?(?:salutetoactivate|(?:cancel)?salute$)/.test(body) ||
+      /^salutetoactivatethisstatusbuffforallremainingplayers/.test(body);
+    const jp = /^(?:参戦メンバーの応援)?このマルチバトルの参戦メンバーを応援することで/.test(body) ||
+      /^参戦メンバーの応援(?:キャンセル)?応援する$/.test(body);
+    if (!en && !jp) continue;
+    lang = en ? 'en' : 'ja';
+    const buttons = [...box.querySelectorAll(controls)].filter(__displayed);
+    const cancel = buttons.some(el => el.matches('.btn-usual-cancel') ||
+      /^(cancel|キャンセル)$/.test(compact(el.innerText)));
+    for (const el of buttons) {
+      const label = compact(el.innerText || el.getAttribute('aria-label') ||
+        el.getAttribute('data-button-name') || el.getAttribute('data-buton-name'));
+      const named = label === (en ? 'salute' : '応援する');
+      // Some localized labels are CSS images. Resolve the positive action
+      // only inside this specific dialog with a separate cancel control.
+      const paired = cancel && (!label || label === 'ok') && el.matches('.btn-usual-ok');
+      if ((!named && !paired) || el.matches('.btn-usual-cancel,.disabled,.disable')) continue;
+      const point = __hitPoint(el);
+      if (point) found.set(point.join(','),point);
+    }
+  }
+  return lang ? {lang,point:found.size===1 ? [...found.values()][0] : null} : null;
+};

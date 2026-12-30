@@ -72,6 +72,10 @@ def is_empty_quest_result(text, url):
 
 def is_result(text, url):
     fragment = urlsplit(url or "").fragment
+    # The Japanese Salute prompt explains rewards *if* the remaining players
+    # win. Its conditional sentence includes the usual victory marker.
+    if "バトルに勝利" in (text or ""):
+        text = re.sub(r"バトルに勝利\s*することで", "", text)
     return (
         fragment.split("/", 1)[0] == "result_multi"
         or (fragment.startswith("result/") and is_empty_quest_result(text, url))

@@ -24,6 +24,15 @@ FULL = re.compile(
 FULL_DIALOG = re.compile(
     r"(?:Battle\s*)?" + FULL.pattern + r"(?:\s*OK)?", re.IGNORECASE
 )
+OTHER_REFUSAL = re.compile(
+    r"(?:(?:Battle|Raids?|バトル|マルチバトル)\s*)?"
+    r"(?:(?:This\s+)?(?:raid\s+)?battle\s+has\s+(?:already\s+)?ended[.!]"
+    r"(?:\s*You\s+can['’]t\s+participate\.)?"
+    r"|(?:この)?(?:マルチバトルの)?参戦人数が上限に達し(?:ました|てい(?:ます|る))"
+    r"(?:[。、]?(?:ため|ので)[、\s]*参戦できません)?[。！]?"
+    r"|(?:すでに|既に)?終了しているマルチバトル(?:です|には参戦できません)[。！]?)"
+    r"(?:\s*OK)?", re.IGNORECASE
+)
 
 
 def full_image(image, point):

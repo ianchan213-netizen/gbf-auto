@@ -37,6 +37,7 @@ FLAGS = (
     "auto_resume",
     "water_profile",
     "follow_tiers",
+    "dual_finder",
     "notify_popup",
 )
 SHARED = ("list_scroll_max", "unclaimed_every", "unclaimed_max", "notify_popup")
@@ -70,7 +71,10 @@ def read_settings(path, existing, *, allow_web=False):
     if data.get("app") == "RaidDesk":
         if data.get("version") != 1:
             raise ValueError("无法读取此版本的桌面设置")
-        return validate(data.get("values")), "桌面设置"
+        values = data.get("values")
+        if isinstance(values, dict):
+            values.setdefault("dual_finder", False)
+        return validate(values), "桌面设置"
     if not allow_web:
         raise ValueError("本地设置格式不匹配")
     # Legacy JSON exports may be flat or wrapped in values.
@@ -498,6 +502,10 @@ class ConsoleViews:
             (
                 "开始前",
                 "打开专用 Chrome 并登录。选好 Finder 面板，再点「只读检查窗口」核对副本和选房规则。",
+            ),
+            (
+                "双 Boss 低血量",
+                "后台 CDP 的「救援」选择双 Boss。Finder 第 4 栏放 Dark Rapture Zero，第 3 栏放 Hexachromatic Hierarch。应援后或到 TURN 2 返回列表。",
             ),
             (
                 "暂停与停止",

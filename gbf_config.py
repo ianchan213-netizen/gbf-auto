@@ -19,6 +19,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PATH = os.path.join(HERE, 'config.json')
 FORMAT_VERSION = 1
 
+# Stable IDs saved in the desktop preset. The repeat count is independent.
+CYCLE_METHODS = {
+    'full': 'FULL → 撤退',
+    'attack': 'ATTACK → 結算',
+    'attack_retreat': 'ATTACK → 撤退',
+}
+
 # ===================== 預設值（與舊版 CFG 逐項相同）=====================
 DEFAULTS = {
     'raid_1': '',

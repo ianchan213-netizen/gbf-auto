@@ -17,6 +17,7 @@ class Current:
     water: bool = False
     max3_rest: tuple[int, int] = (175, 200)
     list_scroll_max: int = 8
+    dual: bool = False
 
     def __post_init__(self):
         if not 0 <= self.list_scroll_max <= 50:

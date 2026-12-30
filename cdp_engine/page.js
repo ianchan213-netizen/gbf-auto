@@ -48,6 +48,7 @@
   const digits = all('#js-turn-num-count > div').map(e => /num-info(\d)/.exec(e.className)?.[1] || '').join('');
   const fullButtons = all('.btn-auto').filter(visible);
   const full = fullButtons.length === 1 ? fullButtons[0] : null;
+  const salute = __salute();
   const result = {
     url: location.href, epoch: performance.timeOrigin, text,
     width: innerWidth, height: innerHeight, turn: Number(digits) || null,
@@ -59,7 +60,8 @@
       visible(e) && !one('.txt-cutin-party',e)
     ).map(e => e.innerText.trim()).join(' ').slice(0,300),
     ok: ok.point,
-    dialog: all(popupSelector).some(visible),
+    salute,
+    dialog: !!salute || all(popupSelector).some(visible),
     okDialog: singleOK ? (popup.innerText || '').trim() : null,
     refresh: uniquePoint('.btn-search-refresh'),
   };
@@ -71,8 +73,8 @@
     // confirmation over the party must never inherit the background EP text.
     result.partyDialog = !!(popup && cancel.point && !singleOK &&
       document.elementFromPoint(...cancel.point)?.closest(popupSelector) === popup &&
-      /\bEP\s*:?\s*\d+\s*(?:>>|→|»)/i.test(popup.innerText || '') &&
-      /Drop Items|Auto Select/i.test(popup.innerText || ''));
+      /(?:EP|BP)\s*[:：]?\s*\d+\s*(?:>>|→|»)/i.test(popup.innerText || '') &&
+      /Drop Items|Auto Select|ドロップアイテム|自動選択/i.test(popup.innerText || ''));
   }
   const cards = all('div.btn-multi-raid');
   const field = (el, sel) => (one(sel,el)?.textContent || '').trim();
@@ -155,7 +157,8 @@
     }
     return result;
   }
-  const panel = request === 'panel';
+  const dual = request === 'dual';
+  const panel = request === 'panel' || dual;
   if (panel) {
     const tabs = all('.btn-search-switch').filter(visible);
     const selected = tabs.filter(el => {
@@ -169,11 +172,20 @@
     result.slot = selected.length > 1 ? -1 : selected.length ?
       Number(/(?:^|\s)slot([1-4])(?:\s|$)/.exec(selected[0].className)?.[1]) || null : null;
     result.capacities = [];
+    if (dual) {
+      result.switches = {};
+      for (const slot of [3,4]) {
+        const matches = tabs.filter(el => el.matches('.slot'+slot) && !el.matches('.disabled,.disable'));
+        result.switches[slot] = matches.length === 1 ? center(matches[0]) : null;
+      }
+      result.busy = all('.prt-loading,.loading,[aria-busy="true"]').some(visible);
+      result.below = [];
+    }
   }
   if (request === 'list' || panel) {
     result.targets = [];
     cards.forEach((c,index) => {
-      const name = field(c,'.txt-raid-name').normalize('NFKC').replace(/\s+/g,' ').replace(/^Lv\.?\s*[0-9]+\s+/i,'');
+      const name = field(c,'.txt-raid-name').normalize('NFKC').replace(/\s+/g,' ').replace(/^Lv(?:l)?\.?\s*[0-9]+\s+/i,'');
       if (!visible(c) || !name) return;
       if (!panel && !['シエテHL','Seofon (Impossible)','Wings of Terror (Impossible)'].includes(name)) return;
       result.targets.push(name);
@@ -186,11 +198,22 @@
       const hp = /^(\d+(?:\.\d+)?)%$/.exec(one('.prt-raid-gauge-inner', c)?.style.width || '');
       const rect = c.getBoundingClientRect();
       const point = center(c);
-      if (!point || rect.height < 30 || point[1] < region.top || point[1] > region.bottom) return;
-      result.cards.push({i:index, name, count:n, capacity, time:field(c,'.prt-remaining-time'), hp:hp ? Number(hp[1]) : null,
-        key: c.dataset.raidId || c.dataset.battleId || field(c,'.txt-request'), point});
+      if (rect.height < 30) return;
+      const card = {i:index, name, count:n, capacity, time:field(c,'.prt-remaining-time'), hp:hp ? Number(hp[1]) : null,
+        key: c.dataset.raidId || c.dataset.battleId || field(c,'.txt-request'), point};
+      if (dual) {
+        card.joined = c.matches('.disabled,.disable') || /(^|[\s_-])joined(?=$|[\s_-])/i.test(c.className || '') ||
+          all('.ico-joined,.prt-joined,[class*="joined"],span,div,img',c).some(el =>
+            !el.closest('.txt-request,.prt-request') && ((/(^|[\s_-])joined(?=$|[\s_-])/i.test(el.className || '')) ||
+              /^(Joined|参戦中|参戦済み?|参加中|参加済み?)$/i.test((el.textContent || el.getAttribute('alt') || '').trim())) &&
+            visible(el));
+        if (rect.top + rect.height/2 >= Math.min(region.bottom,innerHeight)) result.below.push(card);
+      }
+      if (!point || point[1] < region.top || point[1] > region.bottom) return;
+      result.cards.push(card);
     });
     result.scroll = box ? Math.round(box.scrollTop) : 0;
+    if (dual && document.scrollingElement !== box) result.scroll += Math.round(document.scrollingElement?.scrollTop || 0);
     result.more = !!box && box.scrollHeight - box.clientHeight > box.scrollTop+2;
   }
   if (location.hash === '#quest/assist/unclaimed') {
@@ -201,6 +224,7 @@
        (/Backup Requests/i.test(text) && /Finder/i.test(text))) && !result.ok &&
       !/認証|captcha|verification|最大[3３]つ|only provide backup|ログイン/i.test(text)) {
     box.scrollTop = request === 'top' ? 0 : box.scrollTop + Math.round(.85*box.clientHeight);
+    if (request === 'top' && document.scrollingElement) document.scrollingElement.scrollTop = 0;
   }
   return result;
 }

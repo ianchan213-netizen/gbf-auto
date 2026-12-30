@@ -70,6 +70,30 @@ class ProcessingTests(unittest.TestCase):
         self.click.assert_called_once()
         self.reload.assert_called_once()
 
+    def test_turn_two_waits_for_processing_ok_to_disappear_before_resuming(self):
+        def frame():
+            if self.t < 1:
+                return dict(url=URL, dialog=True, ready=False, turn=None)
+            return dict(url=URL, dialog=False, ready=True, turn="2")
+
+        def press(x, y, **kwargs):
+            self.assertEqual(kwargs["label"], "turn processing OK")
+            self.assertTrue(kwargs["guard"](x, y))
+            return True
+
+        self.click.side_effect = press
+        with patch.object(g, "_battle_state_raw", side_effect=frame):
+            self.assertEqual(g._reload_one_cycle_turn2(expected_raid=URL)["turn"], "2")
+        self.assertGreaterEqual(self.t, 1)
+        self.click.assert_called_once()
+        self.reload.assert_called_once()
+
+    def test_turn_two_rejects_a_different_raid_immediately_after_reload(self):
+        self.dialog = True
+        self.assertIsNone(g._reload_one_cycle_turn2(expected_raid=URL + "4"))
+        self.point.assert_not_called()
+        self.click.assert_not_called()
+
     def test_full_refresh_ignores_transient_attack_control(self):
         first = dict(url=URL, ready=True, turn="1", attack=True, full_active=False)
         second = dict(first, turn="2")
@@ -306,6 +330,7 @@ class ProcessingPopupDomTests(unittest.TestCase):
         const inner = {matches: () => false, innerText: 'OK', parentElement: wrapper};
         const ok = {
             parentElement: inner,
+            matches: () => false,
             contains: node => node === ok,
             getBoundingClientRect: () => ({left: 10, top: 20, width: 40, height: 30}),
             getClientRects: () => [{}],
@@ -318,11 +343,31 @@ class ProcessingPopupDomTests(unittest.TestCase):
         assert.equal(eval(query), null);
         wrapper.innerText = 'Turn Processing\nThe previous turn is being processed.\nOK';
         assert.deepEqual(eval(query), {x:30, y:35, epoch:42});
+        const prompt = 'Processing\nWaiting for last turn to be processed\nOK';
+        for (const message of [prompt, 'Waiting for last turn to be processed',
+                'Processing\nWaiting for the last turn\nto be processed.\nOK']) {
+            wrapper.innerText = message;
+            assert.deepEqual(eval(query), {x:30, y:35, epoch:42}, message);
+        }
+        for (const other of ['Processing\nOK', 'Processing\nUse an item?\nOK',
+                'Processing\nWaiting for last turn to be processed\nUse an item?\nOK',
+                'Retreat\nWaiting for last turn to be processed\nOK']) {
+            wrapper.innerText = other;
+            assert.equal(eval(query), null, other);
+        }
+        wrapper.innerText = prompt;
+        ok.matches = () => true;
+        assert.equal(eval(query), null);
+        ok.matches = () => false;
+        document.elementFromPoint = () => null;
+        assert.equal(eval(query), null);
+        document.elementFromPoint = () => ok;
         const cancel = {getClientRects: () => [{}], contains: () => false};
         wrapper.querySelectorAll = () => [ok, cancel];
         assert.equal(eval(query), null);
+        wrapper.querySelectorAll = () => [ok];
         location.href += '4';
         assert.equal(eval(query), null);
         """
         subprocess.run(["node", "-e", fixture], input=json.dumps(script), encoding="utf-8",
-                       check=True, capture_output=True)
+                       check=True, timeout=10)
