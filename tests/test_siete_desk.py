@@ -110,6 +110,7 @@ class Controls(unittest.TestCase):
         ui.stop = threading.Event()
         ui.stop.set()
         ui.thread = None
+        ui.runtime.gold_total.return_value = 0
         with patch("raid_desk.alert_async") as sound:
             Desk.tick(ui)
             Desk.tick(ui)

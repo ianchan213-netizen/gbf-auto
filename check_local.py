@@ -33,7 +33,7 @@ def check_assets():
                   "assets/raid-mascot-dark.png", "assets/raid-mascot-star-card.png",
                   "assets/raid-mascot-starfield.png",
                   "cdp_engine/ref_turn1.png",
-                  "cdp_engine/page.js", "cdp_engine/targets.js",
+                  "cdp_engine/page.js", "cdp_engine/targets.js", "cdp_engine/drops.js",
                   "cdp_engine/verification.json", "cdp_engine/verification_form.js",
                   *(f"assets/raid-mascot-{name}.png"
                     for idle, stop, _ in MASCOTS.values() for name in (idle, stop))):

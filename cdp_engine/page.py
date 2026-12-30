@@ -25,7 +25,7 @@ from raid_session import (
 from raid_vision import Unsafe, VerificationRequired, check_heading
 
 from .idle import IdleWatch
-from . import notice, policy, rewards, unclaimed
+from . import drops, notice, policy, rewards, unclaimed
 from .browser import ORIGIN, official
 from .limits import BackupLimit, RoomFull, has_limit, is_limit
 from .targets import with_targets
@@ -80,6 +80,7 @@ def supporter_controls(state):
 
 PROBE = (
     with_targets(Path(__file__).with_suffix(".js").read_text(encoding="utf-8"))
+    .replace("null/*__GOLD_BRICKS__*/", drops.GOLD_BRICKS_JS)
     .replace("null/*__VERIFICATION__*/", json.dumps(RULES, ensure_ascii=False))
     .replace("null/*__FORM_JS__*/", FORM_JS)
 )
@@ -163,6 +164,7 @@ class Page:
         self.last_frame = None
         self.reload_epoch = None
         self.pending_entry = False
+        self.gold_seen = {}
         self.break_notice = None
         self.runtime = None
         self.control_notice = None
@@ -351,6 +353,8 @@ class Page:
         ):
             raise unclaimed.UnclaimedLimit(result)
         if self.runtime:
+            if not self.readonly and result.get("goldBricks"):
+                drops.record(self.runtime, result["url"], result["goldBricks"], self.gold_seen)
             values = {"turn": result.get("turn")}
             if request in {"list", "panel", "dual", "recent"}:
                 values["cards_seen"] = len(result.get("cards") or [])
@@ -969,6 +973,14 @@ class Page:
         if url not in (ASSIST, PENDING):
             raise Unsafe("未允许的目标页面")
         current = self.state(recovery=recovery)
+        if self.runtime and not recovery:
+            for _ in range(8):
+                if not drops.RAID_RESULT.fullmatch(current["url"]) or (
+                    (current.get("goldBricks") or {}).get("ready") or current.get("dialog")
+                ):
+                    break
+                self.sleep(0.2)
+                current = self.state()
         if after_refusal is not None and (
             url != ASSIST
             or not supporter(current)

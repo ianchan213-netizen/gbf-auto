@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const assets = name => fs.readFileSync(path.join(__dirname, '../cdp_engine', name), 'utf8');
 const checks = assets('targets.js').trim();
 const source = assets('page.js').replace('/*__TARGET_CHECKS__*/', () => checks)
+  .replace('null/*__GOLD_BRICKS__*/', () => assets('drops.js').trim())
   .replace('null/*__FORM_JS__*/', () => assets('verification_form.js').trim())
   .replace('null/*__VERIFICATION__*/', () => assets('verification.json'));
 const origin = 'https://game.granbluefantasy.jp';

@@ -9,6 +9,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $arguments = @('-m','PyInstaller','--clean','--noconfirm','--onedir','--windowed','--name','RaidDesk',
  '--add-data','cdp_engine\ref_turn1.png;cdp_engine','--add-data','cdp_engine\page.js;cdp_engine','--add-data','cdp_engine\targets.js;cdp_engine',
  '--add-data','cdp_engine\verification.json;cdp_engine','--add-data','cdp_engine\verification_form.js;cdp_engine',
+ '--add-data','cdp_engine\drops.js;cdp_engine',
  '--add-data','raid_reader.ps1;.','--add-data','uia.ps1;.','--add-data','ref_turn1.png;.',
  '--add-data','assets;assets','--collect-all','tesserocr','--collect-data','opencc','--add-data','tessdata;tessdata','--add-data','profiles\layout.json;profiles',
  '--add-data','raids.json;.','raid_desk.py')

@@ -21,6 +21,36 @@ class RunHistory:
 
         db.execute('CREATE TABLE IF NOT EXISTS run_details ('
                    'id TEXT PRIMARY KEY, started REAL NOT NULL, mode TEXT, outcome TEXT)')
+        db.execute('CREATE TABLE IF NOT EXISTS gold_brick_drops ('
+                   'raid_id TEXT PRIMARY KEY, quantity INTEGER NOT NULL, recorded_at REAL NOT NULL)')
+
+    def gold_bricks(self, limit=0):
+        if not self.path.exists():
+            return 0, []
+        with closing(sqlite3.connect(self.path, timeout=0.1)) as db, db:
+            self._schema(db)
+            total, = db.execute(
+                'SELECT COALESCE(SUM(quantity), 0) FROM gold_brick_drops'
+            ).fetchone()
+            recent = db.execute(
+                'SELECT recorded_at, quantity FROM gold_brick_drops '
+                'ORDER BY recorded_at DESC, rowid DESC LIMIT ?', (limit,)
+            ).fetchall() if limit else []
+            return total, recent
+
+    def record_gold_bricks(self, drops):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path, timeout=0.1)) as db, db:
+            self._schema(db)
+            db.executemany(
+                'INSERT INTO gold_brick_drops VALUES (?, ?, ?) '
+                'ON CONFLICT(raid_id) DO UPDATE SET '
+                'quantity = MAX(gold_brick_drops.quantity, excluded.quantity)', drops
+            )
+            total, = db.execute(
+                'SELECT COALESCE(SUM(quantity), 0) FROM gold_brick_drops'
+            ).fetchone()
+            return total
 
     @staticmethod
     def _totals(db):

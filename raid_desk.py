@@ -13,6 +13,7 @@ import math
 import os
 import queue
 from random import choice
+import sqlite3
 import sys
 import threading
 import time
@@ -623,8 +624,18 @@ class Desk(ConsoleViews):
 
         summary, recent = card("最近動作", "list", stacked=True)
         summary.pack(fill="both", expand=True, padx=12, pady=(0, 4))
+        summary.columnconfigure(1, weight=0)
+        summary.columnconfigure(2, weight=1)
+        recent.grid_configure(columnspan=3)
+        self.gold_drop_label = tk.StringVar(
+            value=f"掉落紀錄 · ヒヒイロカネ ×{self.runtime.gold_total():,}"
+        )
+        ttk.Button(
+            summary, textvariable=self.gold_drop_label, style="Quiet.TButton",
+            command=self.show_gold_drops,
+        ).grid(row=0, column=1, sticky="w", padx=(0, 6), pady=(0, 4))
         ttk.Label(summary, textvariable=self.wait_label, style="RaidCardBody.TLabel",
-                  font=(FONT_FAMILY, 10)).grid(row=0, column=1, sticky="e", padx=5)
+                  font=(FONT_FAMILY, 10), wraplength=230).grid(row=0, column=2, sticky="e", padx=5)
         self.recent_actions = RecentActions(recent)
         self.recent_actions.pack(fill="both", expand=True)
         self.switch_mode()
@@ -1228,6 +1239,23 @@ class Desk(ConsoleViews):
             self.safe_stop(source="time_limit")
             self.append("已達運行時間上限，等待本輪結束後休息")
 
+    def show_gold_drops(self):
+        from tkinter import messagebox
+
+        try:
+            total, drops = self.runtime.recent_gold_bricks()
+        except (OSError, sqlite3.Error):
+            messagebox.showerror("掉落紀錄", "暫時無法讀取本機掉落紀錄。", parent=self.root)
+            return
+        lines = [f"ヒヒイロカネ累計 {total:,} 個"]
+        if drops:
+            lines.extend(("", "最近 30 筆"))
+            lines.extend(
+                f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}  ×{quantity}"
+                for when, quantity in drops
+            )
+        messagebox.showinfo("掉落紀錄", "\n".join(lines), parent=self.root)
+
     def tick(self):
         if (
             os.name == "nt"
@@ -1325,6 +1353,9 @@ class Desk(ConsoleViews):
         if self.simulate_btn.instate(["disabled"]) == can_simulate:
             self.simulate_btn.state(["!disabled" if can_simulate else "disabled"])
         self.update_summary()
+        gold_label = f"掉落紀錄 · ヒヒイロカネ ×{self.runtime.gold_total():,}"
+        if self.gold_drop_label.get() != gold_label:
+            self.gold_drop_label.set(gold_label)
         self.root.after(100, self.tick)
 
     def close(self):

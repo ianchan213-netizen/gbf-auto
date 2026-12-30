@@ -116,10 +116,13 @@ class Runtime(object):
         self._history_stop = threading.Event()
         self._history_thread = None
         self._history_pending = {}
+        self._gold_total = 0
+        self._gold_pending = {}
         if history is not None:
             try:
                 total, seconds = history.totals()
                 self._stats.update(total_battles=total, total_run_seconds=seconds)
+                self._gold_total, _ = history.gold_bricks()
             except (OSError, sqlite3.Error):
                 self._stats['history_error'] = '累計記錄讀取失敗，請檢查本機記錄檔'
         self.stop_record = None
@@ -461,6 +464,36 @@ class Runtime(object):
     def _records_history(self):
         return self.options.get('record_history', True) and not self.options.get('dry')
 
+    def record_gold_bricks(self, raid_id, quantity):
+        if self._history is None or not isinstance(raid_id, str) or not raid_id.isascii() or (
+            not raid_id.isdecimal() or type(quantity) is not int or quantity <= 0
+        ):
+            return False
+        with self._lock:
+            saved_quantity, seen = self._gold_pending.get(raid_id, (0, time.time()))
+            self._gold_pending[raid_id] = (max(quantity, saved_quantity), seen)
+            return self._checkpoint_gold()
+
+    def gold_total(self):
+        with self._lock:
+            return self._gold_total
+
+    def recent_gold_bricks(self, limit=30):
+        with self._lock:
+            return self._history.gold_bricks(limit) if self._history else (0, [])
+
+    def _checkpoint_gold(self):
+        if not self._gold_pending:
+            return True
+        try:
+            self._gold_total = self._history.record_gold_bricks(
+                (raid, quantity, seen) for raid, (quantity, seen) in self._gold_pending.items()
+            )
+        except (OSError, sqlite3.Error):
+            return False
+        self._gold_pending.clear()
+        return True
+
     def _checkpoint_history(self, *, force=False):
         now = self._now()
         elapsed = max(0.0, now - self._history_last)
@@ -471,6 +504,8 @@ class Runtime(object):
             self._stats['total_run_seconds'] += elapsed
         if self._history is None:
             return
+        if force:
+            self._checkpoint_gold()
         if self._history_id is not None and self._records_history():
             self._history_pending[self._history_id] = (
                 self._history_battles, self._history_seconds, self._history_details)

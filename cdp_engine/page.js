@@ -75,6 +75,7 @@
         .filter(el => visible(el) && el.getAttribute('data-location-href')?.replace(/^#/, '') === path);
       if (links.length === 1) result.resultLinks[name] = center(links[0]);
     }
+    result.goldBricks = (null/*__GOLD_BRICKS__*/)(root, visible);
   }
   if (/^#raid(?:_multi)?\/\d+\/?$/.test(location.hash) && ok.point && !result.dialog) {
     const hit = document.elementFromPoint(...ok.point);
