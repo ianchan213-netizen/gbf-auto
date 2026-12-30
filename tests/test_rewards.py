@@ -85,6 +85,13 @@ class ExperienceTests(unittest.TestCase):
         self.assertFalse(page.dismiss_receipt(page.state()))
         page.tab.send.assert_not_called()
 
+    def test_item_receipt_accepts_different_character_dialogue(self):
+        other_dialogue = popup(
+            RESULT, okDialog="アイテムゲット\n酒にスルメ！？　オイラの大好物じゃねーか！　"
+                             "恩に着るぜぇ！\nツチノコの抜け殻 を\nゲットしました！",
+        )
+        self.assertTrue(rewards.is_receipt(other_dialogue | {"done": True}))
+
     def test_stuck_reward_only_gets_one_click(self):
         page = stub_page(siete=True)
         page.tab.evaluate.return_value = popup()

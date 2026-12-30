@@ -19,8 +19,7 @@ EXPERIENCE = re.compile(
     rf"(?:\s+{AWARD})*(?:\s+OK)?"
 )
 SNAKE_REWARD = re.compile(
-    r"アイテムゲット\s+"
-    r"(?:オイラの姿を目撃した\s*ヤツには、とびっきり\s*の福が訪れるぜぇ!\s+)?"
+    r"アイテムゲット\s+(?:.*?\s+)?"
     r"ツチノコの抜け殻\s*を\s*ゲットしました!(?:\s+OK)?"
 )
 
