@@ -65,6 +65,26 @@ class ExperienceTests(unittest.TestCase):
         self.assertEqual(clicks(page), [(200, 410), (304, 601)])
         emit.assert_called_with("未确认战斗 · 已核实 1 件")
 
+    def test_item_receipt_after_experience_is_closed_separately(self):
+        page = stub_page(siete=True)
+        snake = popup(
+            ok=[304, 642],
+            okDialog="アイテムゲット\nオイラの姿を目撃した\nヤツには、とびっきり\n"
+                     "の福が訪れるぜぇ！\nツチノコの抜け殻 を\nゲットしました！",
+        )
+        ready = screen()
+        page.tab.evaluate.side_effect = [popup()] * 3 + [snake] * 3 + [ready, ready]
+        self.assertEqual(panel.wait_list(page)["url"], ASSIST)
+        self.assertEqual(clicks(page), [(304, 601), (304, 642)])
+
+    def test_generic_item_use_dialog_is_never_acknowledged(self):
+        page = stub_page(siete=True)
+        other = popup(okDialog="アイテム使用確認\nツチノコの抜け殻\n使いますか？")
+        page.tab.evaluate.return_value = other
+        self.assertFalse(rewards.is_receipt(page.state()))
+        self.assertFalse(page.dismiss_receipt(page.state()))
+        page.tab.send.assert_not_called()
+
     def test_stuck_reward_only_gets_one_click(self):
         page = stub_page(siete=True)
         page.tab.evaluate.return_value = popup()
@@ -99,8 +119,8 @@ class ExperienceTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 page = stub_page(siete=True)
                 page.tab.evaluate.return_value = bad
-                self.assertFalse(rewards.is_experience(page.state()))
-                self.assertFalse(page.dismiss_experience(page.state()))
+                self.assertFalse(rewards.is_receipt(page.state()))
+                self.assertFalse(page.dismiss_receipt(page.state()))
                 page.tab.send.assert_not_called()
 
     def test_last_guard_rechecks_popup_contents_and_account_verification(self):

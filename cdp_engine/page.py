@@ -412,7 +412,7 @@ class Page:
         if (
             notice.FILE.is_file()
             and not (full or waiting_ok or result.get("problem") or unclaimed.has_notice(result))
-            and not rewards.is_experience(result)
+            and not rewards.is_receipt(result)
             and not (result.get("partyDialog") and current_raid_ok(result))
             and (
                 (not result["ok"] and is_limit(result["text"]))
@@ -772,27 +772,27 @@ class Page:
     def dismiss_unclaimed(self, state):
         return self._dismiss_notice(state, unclaimed.has_notice, allow_unclaimed=True)
 
-    def dismiss_experience(self, state):
-        dismissed = self._dismiss_notice(state, rewards.is_experience, experience=True)
+    def dismiss_receipt(self, state):
+        dismissed = self._dismiss_notice(state, rewards.is_receipt, receipt=True)
         if dismissed and self.control_notice:
-            self.control_notice("战斗结算 · 已确认经验值弹窗")
+            self.control_notice("战斗结算 · 已确认奖励弹窗")
         return dismissed
 
-    def _dismiss_notice(self, state, matches, *, experience=False, **state_options):
+    def _dismiss_notice(self, state, matches, *, receipt=False, **state_options):
         """Guard the foreground notice, not the live list behind it."""
         self._writable()
-        if not experience and (state["url"] != ASSIST and not supporter(state)):
+        if not receipt and (state["url"] != ASSIST and not supporter(state)):
             return False
 
-        if not matches(state) or not state["ok"] or bool(state.get("done")) != experience:
+        if not matches(state) or not state["ok"] or bool(state.get("done")) != receipt:
             return False
         for _ in range(2):
             latest = self.state(**state_options)
             if (
                 not matches(latest)
                 or state.get("rejectedRoom") != latest.get("rejectedRoom")
-                or bool(latest.get("done")) != experience
-                or (experience and rewards.experience_key(state) != rewards.experience_key(latest))
+                or bool(latest.get("done")) != receipt
+                or (receipt and rewards.receipt_key(state) != rewards.receipt_key(latest))
                 or any(
                     state[k] != latest[k]
                     for k in ("url", "epoch", "ok", "width", "height")
@@ -996,7 +996,7 @@ class Page:
         if not recovery and after_refusal is None:
             if rewards.return_to_list(self, current, url):
                 return
-            if rewards.is_experience(current):
+            if rewards.is_receipt(current):
                 current = self.state()
         if current["ok"] and not (
             after_refusal is not None

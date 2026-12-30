@@ -96,8 +96,8 @@ def clear(page, maximum, emit):
         for _ in range(20):
             page.sleep(0.5)
             result = page.state()
-            if rewards.is_experience(result):
-                rewards.acknowledge_experience(page, result)
+            if rewards.is_receipt(result):
+                rewards.settle_receipts(page, result)
                 checked += 1
                 break
             if result.get("ok") or result.get("dialog"):
