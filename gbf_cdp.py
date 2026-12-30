@@ -1245,24 +1245,48 @@ RAID_MENU_POINT_JS = """
 RETREAT_CONFIRM_POINT_JS = r"""
 (() => {
   __HELPERS__
-  // 只認 GBF 的通用確認彈窗，而且文字必須是「撤退」的確認句；其他提及撤退的
-  // 說明或普通彈窗一律不按 OK。
-  const boxes = document.querySelectorAll('.pop-usual');
-  // 實測一般 quest 的彈窗是 .pop-result-withdraw，文字是「撤退確認」＋
-  // 「撤退した場合、…」；其他模式仍可能是「撤退しますか」等問句。
+  if (!/^#raid(?:_multi)?\/[0-9]+\/?$/.test(location.hash)) return null;
+  if ([...document.querySelectorAll('.prt-command-end.retire,.prt-loading,.loading,[aria-busy="true"]')]
+      .some(__displayed)) return null;
+  const clean = s => String(s || '').normalize('NFKC').replace(/[\u200b-\u200f]/g,'')
+    .trim().replace(/\s+/g,' ');
+  const boxes = [...document.querySelectorAll('.pop-result-withdraw,.pop-usual,.pop-show,.prt-popup,[role="dialog"]')]
+    .filter(box => __displayed(box) && !box.matches('.pop-raid-menu'));
+  // Nested wrappers can represent one popup. Do not mix its warning with
+  // buttons from a second popup that opened over it.
+  const dialogs = boxes.filter(box => !boxes.some(other => other !== box && box.contains(other)));
+  if (dialogs.length !== 1) return null;
+  const controls = 'button,a,[role="button"],[class*="btn-"],[data-button-name],[data-buton-name]';
   const confirmWord = /撤退確認|撤退しますか|バトルを撤退し|バトルから撤退し/;
   const english = /^(?:confirm retreat|retreat confirmation|(?:are you sure you want to |do you want to )?retreat(?: from (?:this |the )?(?:raid )?battle)?\?)$/i;
-  for (let i = 0; i < boxes.length; i++) {
-    const box = boxes[i];
-    const txt = String(box.innerText || '').trim();
-    if (!box.classList.contains('pop-result-withdraw') && !confirmWord.test(txt) &&
-        !txt.split(/\r?\n/).some(line => english.test(line.trim()))) continue;
-    const ok = box.querySelector('.btn-usual-ok');
-    if (!ok || !__interactable(ok)) continue;
-    const r = ok.getBoundingClientRect();
-    return {x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2)};
+  const loss = /if you retreat, the items, rupies, and exp that you collected will be lost[.!]?/i;
+  const turn = [...document.querySelectorAll('#js-turn-num-count > div')]
+    .map(e => /num-info(\d)/.exec(e.className)?.[1] || '').join('');
+  const hits = new Map();
+  const box = dialogs[0];
+  const raw = box.innerText || '';
+  const message = clean(raw);
+  const withdraw = boxes.some(el => el.classList.contains('pop-result-withdraw'));
+  // The English loot warning has a red Retreat button, often without an OK label.
+  const loot = loss.test(message) && (withdraw || /loot collected/i.test(message));
+  const known = loot || confirmWord.test(message) ||
+    raw.split(/\r?\n/).some(line => english.test(clean(line))) ||
+    (withdraw && /撤退した場合|^(?:Retreat|撤退)(?: Cancel Retreat)?$/i.test(message));
+  if (!known) return null;
+  for (const button of box.querySelectorAll(controls)) {
+    if (button.matches('.btn-usual-cancel,.btn-usual-close,.disabled,.disable') ||
+        button.closest('.pop-raid-menu,[aria-busy="true"]')) continue;
+    const name = clean(button.innerText || button.getAttribute('aria-label') ||
+                       button.getAttribute('title'));
+    const named = /^(?:Retreat|撤退(?:する)?)$/i.test(name);
+    const ok = button.matches('.btn-usual-ok') && /^(?:OK)?$/i.test(name);
+    if (!named && !ok) continue;
+    const p = __hitPoint(button);
+    if (!p) continue;
+    hits.set(button, {x:p[0], y:p[1], label:name || 'OK', message, turn,
+                      url:location.href, epoch:performance.timeOrigin});
   }
-  return null;
+  return hits.size === 1 ? [...hits.values()][0] : null;
 })()
 """.strip()
 
@@ -1274,7 +1298,7 @@ RETIRE_DONE_JS = """
   // .prt-command-end.retire 並出現 .btn-result（畫面右側的「Next ▶」）。
   // 這就代表撤退已完成；下一步由 _click_retire_next_and_wait_result() 按它一次。
   const box = document.querySelector('.prt-command-end.retire');
-  if (!box || !__visible(box)) return false;
+  if (!box || !__displayed(box)) return false;
   const result = box.querySelector('.btn-result');
   return !!(result && __visible(result));
 })()
@@ -1310,7 +1334,7 @@ def raid_menu_point():
 
 
 def retreat_confirm_point():
-    """撤退確認視窗的 OK；必須與「撤退」字樣在同一個可見區塊內，否則回 None。"""
+    """Return a single confirmed Retreat action and its dialog/document identity."""
     return evaluate(_js(RETREAT_CONFIRM_POINT_JS))
 
 
@@ -1318,9 +1342,11 @@ def one_cycle_retired():
     """畫面上是否已進入 GBF 的「撤退完成」狀態（.prt-command-end.retire）。"""
     try:
         return bool(evaluate(_js(RETIRE_DONE_JS)))
+    except (StopRequested, CaptchaDetected, NeedsLogin):
+        raise
     except Exception as e:
         log('讀撤退完成狀態失敗（先不當作完成）', repr(e))
-        return False
+        return None
 
 
 def retire_next_point():
@@ -2938,31 +2964,56 @@ def _open_raid_menu_and_click_retreat(timeout=30.0):
         sleep_i(rnd(0.2, 0.35))
 
 
-def _wait_retreat_confirm_or_left(timeout=10.0):
-    """等含「撤退」字樣的確認 OK，或已經離開戰鬥 URL。回傳 (狀態, 座標)。"""
+def _retreat_stage(st, battle_url):
+    """A URL change only counts as completion for the expected raid's result."""
+    url = st.get('url') or ''
+    if not url:
+        return 'unknown'
+    origin, _, route = battle_url.partition('#')
+    raid = ONE_CYCLE_RAID_RE.fullmatch(route)
+    if not raid:
+        return 'changed'
+    if url != battle_url:
+        current, _, fragment = url.partition('#')
+        result = (policy.QUEST_RESULT_ROUTE.fullmatch(fragment)
+                  or re.fullmatch(r'result_multi/([0-9]+)/?', fragment))
+        return 'left' if current == origin and result and result[1] == raid[1] else 'changed'
+    retired = one_cycle_retired()
+    if retired is None:
+        return 'unknown'
+    return 'left' if retired else 'battle'
+
+
+def _wait_retreat_confirm_or_left(timeout=10.0, *, expected_raid=None):
+    """Wait for the original raid's confirmation, retirement or matching result."""
     deadline = time.monotonic() + float(timeout)
     menu_since = None
-    raid_url = None
+    raid_url = expected_raid
     retried = False
     while True:
         check_stop()
         sleep_i(rnd(0.25, 0.4))
         st = battle_state() or {}
         check_challenge(st)
-        if one_cycle_retired():
-            return 'left', None
         url = st.get('url') or ''
-        if url and '#raid' not in url:
-            return 'left', None
+        if raid_url is None and '#raid' in url:
+            raid_url = url
+        stage = _retreat_stage(st, raid_url or '')
+        if stage in ('changed', 'left'):
+            return stage, None
+        if stage == 'unknown':
+            if time.monotonic() >= deadline:
+                return 'timeout', None
+            menu_since = None
+            continue
         point = retreat_confirm_point()
         if point:
             return 'confirm', point
         now = time.monotonic()
         if now >= deadline:
             return 'timeout', None
-        if raid_url is None and '#raid' in url:
-            raid_url = url
-        if retried or not raid_url or url != raid_url:
+        if retried or st.get('dialog'):
+            menu_since = None
             continue
         button = retreat_menu_point()
         if not button:
@@ -2970,27 +3021,62 @@ def _wait_retreat_confirm_or_left(timeout=10.0):
         elif menu_since is None:
             menu_since = now
         elif now - menu_since >= 1.5:
-            # The menu is still interactive, so the first click may have been
-            # swallowed. Retry only the menu button, never the confirmation.
+            # Only retry the menu here. Confirmation is handled separately.
             retried = True
             log('單次流程：戰鬥選單仍開啟，重新確認撤退按鈕並補點一次')
             _click_retreat_menu_button(button)
 
 
-def _wait_left_battle(timeout=20.0):
-    deadline = time.time() + float(timeout)
+def _press_retreat_confirm(battle_url, point):
+    return click_viewport(
+        int(point['x']), int(point['y']), jit=0, label='retreat confirm ' + point.get('label', 'OK'),
+        guard=lambda x, y: (x, y) == (point['x'], point['y'])
+        and point.get('url') == battle_url and retreat_confirm_point() == point,
+    )
+
+
+def _wait_left_battle(timeout=20.0, *, battle_url, confirmation):
+    """One retry only after continuous evidence the same action remains live."""
+    start = time.monotonic()
+    deadline = start + float(timeout)
+    retry = bool(confirmation.get('epoch') and confirmation.get('message')
+                 and confirmation.get('url') == battle_url)
+    stable = 0
+    retried = False
     while True:
         check_stop()
         sleep_i(rnd(0.25, 0.4))
         st = battle_state() or {}
         check_challenge(st)
-        if one_cycle_retired():
+        stage = _retreat_stage(st, battle_url)
+        if stage == 'left':
             return True
-        url = st.get('url') or ''
-        if url and '#raid' not in url:
-            return True
-        if time.time() >= deadline:
+        if stage == 'changed':
+            log('！單次流程：撤退期間已離開原戰鬥，未再點擊')
             return False
+        now = time.monotonic()
+        if now >= deadline:
+            log('！單次流程：等待撤退完成逾時，%s' %
+                ('已補點一次，保留現場' if retried else '未持續確認原按鈕，不補點'))
+            return False
+        if not retry:
+            continue
+        # Once the control disappears, is obscured, or changes, an earlier click
+        # may already be processing. Never re-arm it even if it later reappears.
+        if (stage != 'battle' or st.get('epoch') != confirmation['epoch']
+                or st.get('result') or st.get('salute') or st.get('cutin')
+                or retreat_confirm_point() != confirmation):
+            retry = False
+            continue
+        stable += 1
+        if stable >= 3 and now - start >= 2.0:
+            retry = False
+            retried = _press_retreat_confirm(battle_url, confirmation)
+            if retried:
+                log('單次流程：同一撤退視窗持續可操作，已補點一次 %s，等待撤退完成'
+                    % confirmation['label'])
+            else:
+                log('單次流程：補點前撤退按鈕已變更，僅等待原操作完成')
 
 
 def _open_one_cycle_result_once(timeout=15.0):
@@ -3051,7 +3137,7 @@ def _open_one_cycle_result_once(timeout=15.0):
     return True
 
 
-def _click_retire_next_and_wait_result(timeout=20.0):
+def _click_retire_next_and_wait_result(timeout=20.0, *, expected_raid=''):
     """Watch both transitions. The game may leave the retirement screen without Next.
 
     #result/<id> can still be loading. Wait for the matching #result/empty/<id>
@@ -3069,6 +3155,9 @@ def _click_retire_next_and_wait_result(timeout=20.0):
         if url and parts.scheme != 'file' and (
                 parts.scheme != 'https' or parts.netloc != 'game.granbluefantasy.jp'):
             log('！單次流程：已離開遊戲頁，停止等待結算')
+            return None
+        if expected_raid and url and url != expected_raid and _retreat_stage(st, expected_raid) != 'left':
+            log('！單次流程：等待結算時戰鬥編號改變，未按 Next')
             return None
         route = parts.fragment
         raid = ONE_CYCLE_RAID_RE.fullmatch(route)
@@ -3097,8 +3186,16 @@ def _click_retire_next_and_wait_result(timeout=20.0):
                 continue
             point = retire_next_point()
             if point:
-                if not click_viewport(int(point['x']), int(point['y']), jit=2,
-                                      label='retire Next'):
+                if not click_viewport(int(point['x']), int(point['y']), jit=0,
+                                      label='retire Next',
+                                      guard=lambda x, y: (x, y) == (point['x'], point['y'])
+                                      and page_url() == raid_url and retire_next_point() == point):
+                    # Some quests advance while the pointer is moving to Next.
+                    fresh = battle_state() or {}
+                    check_challenge(fresh)
+                    if fresh.get('url') != raid_url and _retreat_stage(fresh, raid_url) == 'left':
+                        saw_result = True
+                        continue
                     log('！單次流程：撤退完成畫面的 Next 點不到，停止，不補點')
                     return None
                 clicked = True
@@ -3114,7 +3211,7 @@ def _click_retire_next_and_wait_result(timeout=20.0):
 
 def _finish_one_cycle_after_retreat(battle_url='', method='full'):
     log('單次流程：已確認撤退（%s）' % (page_url() or ''))
-    result_url = _click_retire_next_and_wait_result()
+    result_url = _click_retire_next_and_wait_result(expected_raid=battle_url)
     if not result_url:
         return '單次流程中止：撤退完成後按不到 Next 或等不到結果畫面'
     # The automatic transition may have completed before we first probed for Next.
@@ -3476,23 +3573,20 @@ def _retreat_one_cycle(battle_url, method):
     if not _open_raid_menu_and_click_retreat():
         log('！單次流程：未能打開戰鬥選單並點到撤退 -> 停止')
         return '單次流程中止：無法點擊撤退'
-    state, point = _wait_retreat_confirm_or_left(10.0)
+    state, point = _wait_retreat_confirm_or_left(10.0, expected_raid=battle_url)
     if state == 'left':
         return _finish_one_cycle_after_retreat(battle_url, method)
+    if state == 'changed':
+        return '單次流程中止：撤退前已離開原戰鬥'
     if state != 'confirm':
-        log('！單次流程：等不到「撤退しますか」確認視窗 -> 不按 OK，停止')
+        log('！單次流程：未找到可核對的 Retreat／撤退確認視窗，未點擊')
         return '單次流程中止：等不到撤退確認視窗'
-    if not click_viewport(int(point['x']), int(point['y']), jit=0,
-                          label='retreat confirm OK',
-                          guard=lambda x, y: (x, y) == (point['x'], point['y'])
-                          and page_url() == battle_url and retreat_confirm_point() == point):
-        log('！單次流程：撤退確認 OK 點不到 -> 停止')
-        return '單次流程中止：撤退確認 OK 點不到'
-    log('單次流程：已按下撤退確認彈窗的 OK（只按一次）')
-    if _wait_left_battle(20.0):
+    if not _press_retreat_confirm(battle_url, point):
+        return '單次流程中止：撤退確認按鈕已變更，未點擊'
+    log('單次流程：已送出撤退確認點擊（%s），等待撤退完成' % point.get('label', 'OK'))
+    if _wait_left_battle(20.0, battle_url=battle_url, confirmation=point):
         return _finish_one_cycle_after_retreat(battle_url, method)
-    log('！單次流程：送出確認後仍未離開戰鬥 -> 停止，不再補點')
-    return '單次流程中止：確認後仍未離開戰鬥'
+    return '單次流程中止：未能確認本場撤退完成'
 
 
 # ===================== 一次完整的執行（CLI 與桌面版共用）=====================

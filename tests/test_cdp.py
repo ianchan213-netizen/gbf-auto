@@ -992,7 +992,8 @@ class OneCycleTests(unittest.TestCase):
         self.assertIn('.pop-usual', g.RETREAT_CONFIRM_POINT_JS)
         self.assertIn('撤退確認', g.RETREAT_CONFIRM_POINT_JS)
         self.assertIn('pop-result-withdraw', g.RETREAT_CONFIRM_POINT_JS)
-        self.assertIn("querySelector('.btn-usual-ok')", g.RETREAT_CONFIRM_POINT_JS)
+        self.assertIn("matches('.btn-usual-ok')", g.RETREAT_CONFIRM_POINT_JS)
+        self.assertIn('hits.size === 1', g.RETREAT_CONFIRM_POINT_JS)
         self.assertIn('querySelectorAll(__SEL__)', g.RAID_MENU_POINT_JS)
         self.assertNotIn('__visible(pop)', g.RETREAT_MENU_POINT_JS)
         self.assertNotIn('__visible(box)', g.RETREAT_CONFIRM_POINT_JS)
@@ -1056,7 +1057,7 @@ class OneCycleTests(unittest.TestCase):
             order.append('確認OK')
             return True
 
-        def next_result(timeout=20.0):
+        def next_result(timeout=20.0, *, expected_raid=''):
             order.append('NEXT')
             return 'https://game.granbluefantasy.jp/#result/empty/1'
 
@@ -1079,7 +1080,7 @@ class OneCycleTests(unittest.TestCase):
                 g, '_open_raid_menu_and_click_retreat', side_effect=retreat),
             _wait_retreat_confirm_or_left=mock.patch.object(
                 g, '_wait_retreat_confirm_or_left',
-                return_value=('confirm', {'x': 10, 'y': 20})),
+                return_value=('confirm', {'x': 10, 'y': 20, 'label': 'OK', 'url': 'https://game.granbluefantasy.jp/#raid/1'})),
             _wait_left_battle=mock.patch.object(g, '_wait_left_battle', return_value=True),
             _click_retire_next_and_wait_result=mock.patch.object(
                 g, '_click_retire_next_and_wait_result', side_effect=next_result),
@@ -1109,7 +1110,8 @@ class OneCycleTests(unittest.TestCase):
                                  'NEXT'])
         started_mocks['click_viewport'].assert_called_once_with(
             10, 20, jit=0, label='retreat confirm OK', guard=mock.ANY)
-        started_mocks['_click_retire_next_and_wait_result'].assert_called_once_with()
+        started_mocks['_click_retire_next_and_wait_result'].assert_called_once_with(
+            expected_raid='https://game.granbluefantasy.jp/#raid/1')
         self.assertEqual(reason, '單次流程完成：進場 → FULL AUTO → TURN 2 → 撤退 → Next')
 
     def test_retire_next_js_only_targets_the_result_button_inside_retire_box(self):
@@ -1139,7 +1141,7 @@ class OneCycleTests(unittest.TestCase):
              mock.patch.object(g, 'log'):
             url = g._click_retire_next_and_wait_result(timeout=5.0)
         self.assertEqual(url, 'https://game.granbluefantasy.jp/#result/empty/1')
-        click.assert_called_once_with(100, 200, jit=2, label='retire Next')
+        click.assert_called_once_with(100, 200, jit=0, label='retire Next', guard=mock.ANY)
 
     def test_retire_next_timeout_without_button_never_opens_menu_or_result(self):
         with mock.patch.object(g, 'battle_state', return_value={
@@ -1163,7 +1165,7 @@ class OneCycleTests(unittest.TestCase):
              mock.patch.object(g, 'sleep_i', return_value=True), \
              mock.patch.object(g, 'log', return_value=None):
             self.assertIsNone(g._click_retire_next_and_wait_result(timeout=0.0))
-        click.assert_called_once_with(3, 4, jit=2, label='retire Next')
+        click.assert_called_once_with(3, 4, jit=0, label='retire Next', guard=mock.ANY)
 
     def test_retire_next_skips_click_when_already_on_result_page(self):
         url = 'https://game.granbluefantasy.jp/#result/empty/1'

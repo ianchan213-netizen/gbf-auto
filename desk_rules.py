@@ -121,7 +121,8 @@ def protection_rules(kind, options, *, backend, minutes, preset=None, cfg=None):
                         ("卡死恢復", "此階段最多刷新 1 次 · 新頁載入後再等 45 秒"),
                     ])
                 if method != "attack":
-                    rows.append(("撤退逾時", "選單 30 秒 · 確認視窗 10 秒"))
+                    rows.append(("撤退逾時", "選單 30 秒 · 確認視窗 10 秒 · 等待撤退完成 20 秒"))
+                    rows.append(("撤退確認", "同一場的原按鈕持續可點 2 秒才補點一次，Next 只按一次"))
             else:
                 lo, hi = cfg["max3_rest"]
                 rows.extend([

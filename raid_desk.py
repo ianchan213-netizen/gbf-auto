@@ -147,7 +147,7 @@ def mmss(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
-APP_VERSION = "5.2.7"
+APP_VERSION = "5.2.8"
 MASCOT_LABELS = {"random": "隨機", "dragon": "防禦龍", "cat": "極其貓", "whale": "哦鯨鯨"}
 
 
