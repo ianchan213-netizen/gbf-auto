@@ -3,6 +3,7 @@
 from desk_language import DisplayVar, trad
 from desk_theme import Palette as C
 from cdp_engine.idle import IDLE_MIN_SECONDS, IDLE_MAX_SECONDS
+from gbf_config import CYCLE_METHODS
 import time
 
 
@@ -53,7 +54,8 @@ def run_rules(kind, options, *, minutes, backend, preset=None):
                 rows.append(("人數／HP 門檻", " · ".join(
                     f"{count} 人基準 → {hp}%" for count, hp in preset[f"hp_thresholds_{n}"])))
         else:
-            rows.append(("流程", "單次撤退" if preset["mode"] == "once" else "循環撤退"))
+            rows.append(("流程", "執行一輪" if preset["mode"] == "once" else "迴圈執行"))
+            rows.append(("戰鬥方式", CYCLE_METHODS[preset.get("one_cycle_method", "full")]))
             if preset["mode"] == "loop":
                 rows.append(("定時休息後續行", "複查本場結算後繼續原關卡"
                              if preset.get("_auto_resume") else "關閉，需手動繼續"))
@@ -86,20 +88,28 @@ def protection_rules(kind, options, *, backend, minutes, preset=None, cfg=None):
     """Describe protections used by this run; never change their settings."""
     rows = []
     if kind in ("join", "preset"):
-        rows.append(("全局戰鬥刷新", "進本後 30% 機率刷新 1 次；TURN 1 FULL 後隨機 10–15 秒刷新 1 次"))
+        cycle = kind == "preset" and (preset or {}).get("mode") in ("once", "loop")
+        method = preset.get("one_cycle_method", "full") if cycle else "full"
+        if method == "full":
+            rows.append(("全局戰鬥刷新", "進本後 30% 機率刷新 1 次；TURN 1 FULL 後隨機 10–15 秒刷新 1 次"))
+        else:
+            rows.append(("直接攻擊", "TURN 1 按一次 ATTACK，不開 FULL，不重按"))
+            rows.append(("未擊倒時", "停在 TURN 2 提醒" if method == "attack" else "確認 TURN 2 後撤退"))
         rows.append(("靜止刷新", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒 · 畫面變化後重新計時"))
         if kind == "preset":
             if cfg is None:
                 from gbf_config import defaults
                 cfg = defaults()
             rows.append(("等待回合", f"{cfg['battle_turn_wait']:g} 秒"))
-            if (preset or {}).get("mode") in ("once", "loop"):
-                rows.extend([
-                    ("TURN 2 重新整理後", "先等 45 秒 · 未就緒時繼續監測靜止門檻"),
-                    ("回合處理中", "確認指定日文提示後按 OK，最多 1 次"),
-                    ("卡死恢復", "此階段最多刷新 1 次 · 新頁載入後再等 45 秒"),
-                    ("撤退逾時", "選單 30 秒 · 確認視窗 10 秒"),
-                ])
+            if cycle:
+                if method == "full":
+                    rows.extend([
+                        ("TURN 2 重新整理後", "先等 45 秒 · 未就緒時繼續監測靜止門檻"),
+                        ("回合處理中", "確認指定日文提示後按 OK，最多 1 次"),
+                        ("卡死恢復", "此階段最多刷新 1 次 · 新頁載入後再等 45 秒"),
+                    ])
+                if method != "attack":
+                    rows.append(("撤退逾時", "選單 30 秒 · 確認視窗 10 秒"))
             else:
                 lo, hi = cfg["max3_rest"]
                 rows.extend([

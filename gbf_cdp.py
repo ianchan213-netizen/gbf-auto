@@ -2615,7 +2615,7 @@ class _CycleDialogWait:
         return True
 
 
-def _wait_one_cycle_battle(timeout=45.0, *, processing_raid=None):
+def _wait_one_cycle_battle(timeout=45.0, *, processing_raid=None, direct=False):
     """Wait for the same raid to settle. Never click an entry dialog."""
     deadline = time.time() + float(timeout)
     interval = CFG['poll_min']
@@ -2639,11 +2639,17 @@ def _wait_one_cycle_battle(timeout=45.0, *, processing_raid=None):
                 if dialogs.since is not None:
                     log('單次流程：換頁提示已消失，重新檢查戰鬥狀態')
                     dialogs.clear()
-                if st.get('ready') and turn_number(st) is not None:
+                if direct:
+                    if st.get('full_active') or (turn_number(st) or 0) > 1:
+                        log('！直接攻擊：FULL 已開啟或已離開 TURN 1，取消攻擊')
+                        return None
+                    if _direct_attack_available(st, url):
+                        return st
+                elif st.get('ready') and turn_number(st) is not None:
                     return st
         if now >= deadline:
-            log('！單次流程：等待戰鬥逾時，回合=%s，FULL可見=%s，彈窗=%s'
-                % (st.get('turn'), st.get('ready'), st.get('dialog')))
+            log('！單次流程：等待戰鬥逾時，回合=%s，FULL可見=%s，ATTACK可見=%s，彈窗=%s'
+                % (st.get('turn'), st.get('ready'), st.get('attack'), st.get('dialog')))
             return None
         sleep_i(min(interval, max(0.05, deadline - now)))
         interval = min(interval * CFG['poll_growth'], CFG['poll_max'])
@@ -3046,7 +3052,7 @@ def _click_retire_next_and_wait_result(timeout=20.0):
         sleep_i(rnd(0.15, 0.3))
 
 
-def _finish_one_cycle_after_retreat(battle_url=''):
+def _finish_one_cycle_after_retreat(battle_url='', method='full'):
     log('單次流程：已確認撤退（%s）' % (page_url() or ''))
     result_url = _click_retire_next_and_wait_result()
     if not result_url:
@@ -3056,23 +3062,147 @@ def _finish_one_cycle_after_retreat(battle_url=''):
     if raid and urlsplit(result_url).fragment.rstrip('/').split('/')[-1] != raid[1]:
         return '單次流程中止：結算編號與本場不符'
     log('單次流程：已到結果畫面（%s）' % result_url)
-    return '單次流程完成：進場 → FULL AUTO → TURN 2 → 撤退 → Next'
+    action = 'FULL AUTO' if method == 'full' else 'ATTACK'
+    return f'單次流程完成：進場 → {action} → TURN 2 → 撤退 → Next'
 
 
-def _rest_result_id():
-    """Only resume from a confirmed, unobstructed result on the original game tab."""
-    st = _battle_state_raw()
-    check_challenge(st)
-    url = st.get('url') or ''
-    if not url.startswith('https://game.granbluefantasy.jp/#result/'):
+def _cycle_result_route(url):
+    if not url.startswith('https://game.granbluefantasy.jp/#'):
         return None
-    result = policy.QUEST_RESULT_ROUTE.fullmatch(urlsplit(url).fragment)
+    route = urlsplit(url).fragment
+    match = policy.QUEST_RESULT_ROUTE.fullmatch(route) or re.fullmatch(r'result_multi/([0-9]+)/?', route)
+    return match[1] if match else None
+
+
+def _confirmed_cycle_result(st):
+    """Check the rendered result, including while resuming a timed break."""
+    url = st.get('url') or ''
+    result = _cycle_result_route(url)
     if not result or any(st.get(key) for key in ('dialog', 'ready', 'attack', 'turn')):
         return None
     text = read_text()
     if _one_cycle_login_screen(text):
-        raise NeedsLogin('休息後需重新登入')
-    return result[1] if policy.is_result(text, url) and page_url() == url else None
+        raise NeedsLogin('結算頁需重新登入')
+    # Some reward screens draw the title as an image. A bare #result/ID
+    # is also used while loading, so require actual result content.
+    rewards = re.search(
+        r'(?im)^\s*(?:Quest Results?|EXP Gained|Gained EXP|EXP Earned|Loot Collected|'
+        r'獲得経験値|獲得アイテム|獲得EXP|獲得RP)\s*(?:$|[:：\d])', text)
+    confirmed = (rewards or policy.is_empty_quest_result(text, url)
+                 or any(marker in text for marker in policy.RESULT_MARKERS))
+    return result if confirmed and page_url() == url else None
+
+
+def _rest_result_id():
+    st = _battle_state_raw()
+    check_challenge(st)
+    return _confirmed_cycle_result(st)
+
+
+def _direct_attack_available(st, url, turn=1):
+    return (st.get('url') == url and turn_number(st) == turn and st.get('attack')
+            and not any(st.get(k) for k in ('full_active', 'dialog', 'result', 'cutin')))
+
+
+_ATTACK_BUTTON = '.btn-attack-start'
+_WIN_NEXT = '.prt-command-end:not(.retire):not(.lose):not(.defeat) .btn-result'
+_DIRECT_POINT = """
+(() => {
+  __HELPERS__
+  const hits = [...document.querySelectorAll(__SEL__)].map(__hitPoint).filter(Boolean);
+  if (hits.length !== 1) return null;
+  const [x, y] = hits[0];
+  return {x, y, epoch: performance.timeOrigin};
+})()
+"""
+
+
+def _direct_button(url, selector):
+    """Return None if still loading, False if the final check cancelled the click."""
+    attack = selector == _ATTACK_BUTTON
+    script = _js(_DIRECT_POINT, sel=selector)
+    point = evaluate(script)
+    if not point:
+        return None
+
+    def unchanged(x, y):
+        current = _battle_state_raw()
+        check_challenge(current)
+        if (current.get('url') != url or current.get('dialog') or current.get('result')
+                or current.get('full_active') or (attack and not _direct_attack_available(current, url))):
+            return False
+        return (x, y) == (point['x'], point['y']) and evaluate(script) == point
+
+    return click_viewport(point['x'], point['y'], jit=0,
+                          label='ATTACK' if attack else 'battle Next', guard=unchanged)
+
+
+def _direct_attack_round(url, method):
+    """One manual TURN 1 attack. Never retry the input or enable FULL."""
+    raid = ONE_CYCLE_RAID_RE.fullmatch(urlsplit(url).fragment)
+    if not raid or not url.startswith('https://game.granbluefantasy.jp/#'):
+        return '單次流程中止：未確認戰鬥網址'
+    deadline = time.monotonic() + 5
+    while True:
+        check_stop()
+        st = _battle_state_raw()
+        check_challenge(st)
+        if not _direct_attack_available(st, url):
+            return '單次流程中止：戰鬥或按鈕狀態改變，未按 ATTACK'
+        sent = _direct_button(url, _ATTACK_BUTTON)
+        if sent:
+            break
+        if sent is False or time.monotonic() >= deadline:
+            return '單次流程中止：ATTACK 無法點擊，未重試'
+        sleep_i(.2)
+
+    log('單次流程：TURN 1 已按 ATTACK 一次，等待本場結算或 TURN 2')
+    deadline = time.monotonic() + CFG['battle_turn_wait']
+    next_sent = saw_result = False
+    turn2_since = None
+    while time.monotonic() < deadline:
+        check_stop()
+        st = _battle_state_raw()
+        check_challenge(st)
+        current = st.get('url') or ''
+        result = _cycle_result_route(current)
+        if result:
+            if result != raid[1]:
+                return '單次流程中止：結算編號與本場不符'
+            saw_result = True
+            if _confirmed_cycle_result(st) == raid[1]:
+                log('單次流程：已確認本場 ATTACK 結算', current)
+                return '單次流程完成：進場 → ATTACK → 結算'
+        elif current and (current != url or saw_result):
+            return '單次流程中止：ATTACK 後已離開原戰鬥，未進入下一輪'
+        elif current and not next_sent and not st.get('dialog'):
+            if st.get('full_active'):
+                return '單次流程中止：偵測到 FULL 已開啟，停止直接攻擊'
+            # A victory can auto-navigate or expose a result button on the raid.
+            sent = _direct_button(url, _WIN_NEXT)
+            if sent is not None:
+                # An automatic redirect while hovering may already be under way.
+                next_sent = True
+                log('單次流程：已按戰鬥結束畫面的 Next，等待結算' if sent else
+                    '單次流程：Next 狀態已變更，等待自動結算，不補按')
+            elif (_direct_attack_available(st, url, turn=2)
+                  and evaluate(_js(_DIRECT_POINT, sel=_ATTACK_BUTTON))):
+                if turn2_since is None:
+                    turn2_since = time.monotonic()
+                elif time.monotonic() - turn2_since >= .5:
+                    if method == 'attack':
+                        return '單次流程中止：一次 ATTACK 後仍在 TURN 2，已停下，未撤退'
+                    fresh = _battle_state_raw()
+                    check_challenge(fresh)
+                    if _direct_attack_available(fresh, url, turn=2):
+                        return _retreat_one_cycle(url, method)
+                    turn2_since = None
+            else:
+                turn2_since = None
+        else:
+            turn2_since = None
+        sleep_i(.25)
+    return '單次流程中止：ATTACK 後未確認本場結算或 TURN 2，未重複攻擊'
 
 
 def _rest_between_cycles(clock, auto_resume):
@@ -3107,17 +3237,12 @@ def _rest_between_cycles(clock, auto_resume):
     return None
 
 
-def run_one_cycle(url=None, loop=False, *, cycle_clock=None, auto_resume=False):
-    """單次（或循環）流程：開指定頁 → サポーター OK → FULL AUTO 到 TURN 2 → 撤退 → Next。
-
-    每一步都以實際畫面文字／可點元素確認為前提；任何一步不確定就停手回傳中止原因，
-    不盲目重點或按其他彈窗的 OK。中途按「立即停止」由 check_stop 立刻拋出；
-    「安全停止」會做完目前這一輪（到 TURN 2、撤退完、按完 Next）才結束。
-    loop=True 時一輪按完 Next 到結果畫面後，自動回到目標 supporter 網址繼續下一輪，
-    直到使用者停止或任一步中止。
-    """
+def run_one_cycle(url=None, loop=False, *, cycle_clock=None, auto_resume=False, method='full'):
+    """Keep the same target and battle method until a verified result, stop or limit."""
     global BATTLES_DONE
-    target = url or ONE_CYCLE_URL
+    if not isinstance(method, str) or method not in gbf_config.CYCLE_METHODS:
+        return '單次流程未開始：戰鬥方式無效'
+    target = (url or ONE_CYCLE_URL) if method == 'full' else normalize_one_cycle_url(url)
     if not one_cycle_url_parts(target):
         log('！單次流程：目標網址格式不允許（只接受 #quest/supporter/<關卡ID>/<難度>）：%r'
             % (target,))
@@ -3153,12 +3278,14 @@ def run_one_cycle(url=None, loop=False, *, cycle_clock=None, auto_resume=False):
         return '單次流程未開始：目前不是 GBF 分頁'
     # A completed result page can be used to start the next explicit run.
     # Never navigate away from an active battle or an open dialog.
-    result_page = bool(re.search(r'#result(?:/|$)', cur))
+    result_page = bool(_cycle_result_route(cur) or re.search(r'#result(?:/|$)', cur))
     if ('#raid' in cur or st.get('ready') or st.get('dialog')
             or ((not result_page) and (st.get('result') or st.get('turn') is not None))):
         log('！單次流程：目前畫面不是安全的首頁／列表狀態（%s）-> 不執行' % cur[:100])
         return '單次流程未開始：目前畫面不是安全的首頁或列表'
 
+    RT.stats(active_action=gbf_config.CYCLE_METHODS[method])
+    log('單次／迴圈 · 戰鬥方式', gbf_config.CYCLE_METHODS[method])
     rounds = 0
     last_success = None
     retried_entry = False
@@ -3171,7 +3298,6 @@ def run_one_cycle(url=None, loop=False, *, cycle_clock=None, auto_resume=False):
         if rounds == 0:
             if stop_requested():
                 return '使用者安全停止'
-            result = _run_one_cycle_round(target)
         else:
             if stop_requested():
                 log('收到安全停止：已做完 %d 輪，停止再進下一輪' % rounds)
@@ -3183,17 +3309,15 @@ def run_one_cycle(url=None, loop=False, *, cycle_clock=None, auto_resume=False):
                 check_stop()
                 if stop_requested():
                     return last_success
-            # 上一輪已經按 Next 到 GBF 的結果畫面（#result/empty/<raid id>），
-            # 直接回到目標 supporter 網址繼續；不用再自己開舊的結果連結。
             log('單次循環：第 %d 輪開始（回到 %s）' % (rounds + 1, target))
-            result = _run_one_cycle_round(target)
+        result = _run_one_cycle_round(target, method=method)
         if result.startswith('單次流程完成'):
             retried_entry = False
             rounds += 1
             BATTLES_DONE += 1
             RT.stats(battles_done=BATTLES_DONE)
             last_success = result
-            log('單次流程：第 %d 輪完成（進場 → FULL AUTO → TURN 2 → 撤退 → Next）' % rounds)
+            log('單次流程：第 %d 輪完成（%s）' % (rounds, result.partition('：')[2]))
             if not loop:
                 log('執行一輪完成，停在結算頁。若要重複，請選「迴圈執行」')
                 return result
@@ -3202,7 +3326,7 @@ def run_one_cycle(url=None, loop=False, *, cycle_clock=None, auto_resume=False):
                 return result
             sleep_i(rnd(0.5, 0.9))  # Give the result view time to finish rendering.
             continue
-        if rounds > 0 and result in entry_failures and not stop_requested():
+        if method == 'full' and rounds > 0 and result in entry_failures and not stop_requested():
             if retried_entry:
                 log('！單次流程：本輪已重試一次，停止重複進場')
                 return result
@@ -3214,7 +3338,7 @@ def run_one_cycle(url=None, loop=False, *, cycle_clock=None, auto_resume=False):
         return result
 
 
-def _run_one_cycle_round(target):
+def _run_one_cycle_round(target, *, method='full'):
     """執行一輪（呼叫前必須已確認目前不是戰鬥中、可以安全導航）。"""
     global KEEP_CHROME
     log('單次流程開始：直接開啟目標', target)
@@ -3237,6 +3361,12 @@ def _run_one_cycle_round(target):
     if not click_one_cycle_supporter_ok(target):
         log('！單次流程：找不到目標關卡可點的 OK -> 停止')
         return '單次流程未開始：找不到 OK'
+    if method != 'full':
+        st = _wait_one_cycle_battle(45.0, direct=True)
+        if not st:
+            KEEP_CHROME = True
+            return '單次流程中止：未確認 TURN 1 的 ATTACK，請檢查 FULL 及畫面'
+        return _direct_attack_round(st['url'], method)
     st = _wait_one_cycle_battle(45.0)
     if not st:
         KEEP_CHROME = True
@@ -3271,13 +3401,18 @@ def _run_one_cycle_round(target):
     if not st:
         log('！單次流程：reload 後等不到可操作的 TURN >= 2 戰鬥畫面 -> 停止（不開 menu／不撤退）')
         return '單次流程中止：reload 後等不到 TURN 2 戰鬥畫面'
+    return _retreat_one_cycle(st.get('url') or battle_url or '', method)
+
+
+def _retreat_one_cycle(battle_url, method):
+    check_stop()
     log('單次流程：開右上角 menu -> 撤退')
     if not _open_raid_menu_and_click_retreat():
         log('！單次流程：未能打開戰鬥選單並點到撤退 -> 停止')
         return '單次流程中止：無法點擊撤退'
     state, point = _wait_retreat_confirm_or_left(10.0)
     if state == 'left':
-        return _finish_one_cycle_after_retreat(st.get('url') or '')
+        return _finish_one_cycle_after_retreat(battle_url, method)
     if state != 'confirm':
         log('！單次流程：等不到「撤退しますか」確認視窗 -> 不按 OK，停止')
         return '單次流程中止：等不到撤退確認視窗'
@@ -3289,7 +3424,7 @@ def _run_one_cycle_round(target):
         return '單次流程中止：撤退確認 OK 點不到'
     log('單次流程：已按下撤退確認彈窗的 OK（只按一次）')
     if _wait_left_battle(20.0):
-        return _finish_one_cycle_after_retreat(st.get('url') or '')
+        return _finish_one_cycle_after_retreat(battle_url, method)
     log('！單次流程：送出確認後仍未離開戰鬥 -> 停止，不再補點')
     return '單次流程中止：確認後仍未離開戰鬥'
 
@@ -3301,6 +3436,7 @@ SESSION_DEFAULTS = {
     'dry': False, 'no_cleanup': False, 'keep_chrome': False,
     'notify': False, 'max_battles': 0, 'skip_cutin': True, 'assist_preset': 1,
     'one_cycle': False, 'one_cycle_loop': False, 'one_cycle_url': None, 'auto_resume': False,
+    'one_cycle_method': 'full',
 }
 
 
@@ -3385,7 +3521,7 @@ def run_session(opts=None, *, initialized=False, cycle_clock=None):
         if o['one_cycle']:
             reason = run_one_cycle(url=o.get('one_cycle_url'),
                                    loop=o['one_cycle_loop'], cycle_clock=cycle_clock,
-                                   auto_resume=o['auto_resume']) or '單次流程完成'
+                                   auto_resume=o['auto_resume'], method=o['one_cycle_method']) or '單次流程完成'
             abnormal = reason.startswith(('單次流程中止', '單次流程未開始'))
             return reason
 

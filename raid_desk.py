@@ -1102,6 +1102,7 @@ class Desk(ConsoleViews):
                     "one_cycle": options["mode"] != "presets",
                     "one_cycle_loop": options["mode"] == "loop",
                     "one_cycle_url": options["one_cycle_url"],
+                    "one_cycle_method": options["one_cycle_method"],
                     "auto_resume": options["_auto_resume"],
                     "skip_cutin": options["_skip_cutin"],
                     "max_battles": options["_maximum"],

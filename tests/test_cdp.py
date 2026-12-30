@@ -1413,7 +1413,8 @@ class OneCycleTests(unittest.TestCase):
     def test_loop_runs_until_safe_stop_after_completed_round(self):
         rounds = {'n': 0}
 
-        def fake_round(target):
+        def fake_round(target, *, method):
+            self.assertEqual(method, 'full')
             rounds['n'] += 1
             return '單次流程完成：進場 → FULL AUTO → TURN 2 → 撤退'
 
@@ -1437,7 +1438,8 @@ class OneCycleTests(unittest.TestCase):
     def test_loop_reopens_result_until_entry_is_triggered(self):
         calls = {'rounds': 0, 'done': 0}
 
-        def fake_round(target):
+        def fake_round(target, *, method):
+            self.assertEqual(method, 'full')
             calls['rounds'] += 1
             if calls['rounds'] == 2:
                 return '單次流程未開始：等不到助戰頁'
@@ -1474,7 +1476,7 @@ class OneCycleTests(unittest.TestCase):
              mock.patch.object(g, 'stop_requested', return_value=False), \
              mock.patch.object(g, 'log'):
             reason = g.run_one_cycle(loop=True)
-        run_round.assert_called_once_with(g.ONE_CYCLE_URL)
+        run_round.assert_called_once_with(g.ONE_CYCLE_URL, method='full')
         open_result.assert_not_called()
         self.assertIn('中止', reason)
 
@@ -1990,7 +1992,7 @@ class FreshUserTests(unittest.TestCase):
              mock.patch.object(g, 'run') as normal_run:
             reason = self._session(one_cycle=True, one_cycle_loop=True)
         self.assertIn('單次流程完成', reason)
-        one.assert_called_once_with(url=None, loop=True, cycle_clock=None, auto_resume=False)
+        one.assert_called_once_with(url=None, loop=True, cycle_clock=None, auto_resume=False, method='full')
         cleanup.assert_not_called()
         normal_run.assert_not_called()
 

@@ -6,7 +6,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from gbf_config import DEFAULTS, coerce
+from gbf_config import CYCLE_METHODS, DEFAULTS, coerce
 
 
 def path():
@@ -20,7 +20,7 @@ def defaults():
         **{f"raid_{n}": DEFAULTS.get(f"raid_{n}", "") for n in range(1, 5)},
         **{f"hp_thresholds_{n}": [list(r) for r in DEFAULTS[f"hp_thresholds_{n}"]]
            for n in range(1, 5)},
-        "one_cycle_url": "", "preset": 1, "mode": "presets",
+        "one_cycle_url": "", "one_cycle_method": "full", "preset": 1, "mode": "presets",
         "fallback_list_url": DEFAULTS["fallback_list_url"],
         "list_scroll_max": DEFAULTS["list_scroll_max"],
     }
@@ -33,6 +33,8 @@ def validate(data):
         raise ValueError("救援设置编号无效")
     if data["mode"] not in ("presets", "once", "loop") or not isinstance(data["one_cycle_url"], str):
         raise ValueError("执行模式无效")
+    if not isinstance(data["one_cycle_method"], str) or data["one_cycle_method"] not in CYCLE_METHODS:
+        raise ValueError("戰鬥方式無效")
     for n in range(1, 5):
         if not isinstance(data[f"raid_{n}"], str):
             raise ValueError(f"设置 {n} 的名称无效")
@@ -77,7 +79,12 @@ def save(data):
         Path(name).unlink(missing_ok=True)
 
 
-MODES = {trad(k): v for k, v in {"救援循环": "presets", "单次撤退": "once", "循环撤退": "loop"}.items()}
+MODES = {trad(k): v for k, v in {"救援循环": "presets", "执行一轮": "once", "循环执行": "loop"}.items()}
+METHOD_HINTS = {
+    "full": "開啟 FULL AUTO，進入 TURN 2 後撤退。請自行選擇助戰召喚石。",
+    "attack": "只按一次 ATTACK，確認結算後繼續。若進入 TURN 2 仍未結束就停止。",
+    "attack_retreat": "只按一次 ATTACK。進入 TURN 2 後撤退，已打完則直接結算。",
+}
 
 
 def configure_styles(style):
@@ -101,9 +108,10 @@ class PresetEditor:
         self.filter_first = tk.BooleanVar(value=self.data["filter_1"])
         self.mode = tk.StringVar(value=next(k for k, v in MODES.items() if v == self.data["mode"]))
         self.url = tk.StringVar(value=self.data["one_cycle_url"])
+        self.method = tk.StringVar(value=self.data["one_cycle_method"])
         self.fallback = tk.StringVar(value=self.data["fallback_list_url"])
         self.scroll_max = tk.StringVar(value=str(self.data["list_scroll_max"]))
-        self.note = DisplayVar(value="支援英日文。請自行選擇助戰召喚石，程式會等候關卡 OK 最多 45 秒。")
+        self.note = DisplayVar(value=METHOD_HINTS[self.method.get()])
         style = ttk.Style(parent)
         configure_styles(style)
         outer = ttk.Frame(parent)
@@ -189,14 +197,24 @@ class PresetEditor:
             row=0, column=0, sticky="w", padx=(0, 8))
         entry = ttk.Entry(frame, textvariable=self.url)
         entry.grid(row=0, column=1, sticky="ew")
+        ttk.Label(frame, text="戰鬥方式", style="RaidCardBody.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 8))
+        methods = ttk.Frame(frame, style="RaidCardBody.TFrame")
+        methods.grid(row=1, column=1, sticky="ew", pady=(4, 0))
+        for key, label in CYCLE_METHODS.items():
+            option = ttk.Radiobutton(methods, text=label, value=key, variable=self.method,
+                                     style="RaidCard.TRadiobutton",
+                                     command=lambda: self.note.set(METHOD_HINTS[self.method.get()]))
+            option.pack(side="left", padx=(0, 10))
+            self.desk.controls.append(option)
         buttons = ttk.Frame(frame, style="RaidCardBody.TFrame")
-        buttons.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 1))
+        buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 1))
         self.desk.controls.append(entry)
         for column, (label, command, icon) in enumerate((
             ("保存设置", self.save, "save"),
             ("执行所选模式", self.start, "play"),
-            ("执行一轮", lambda: self.start_cycle("单次撤退"), "loop"),
-            ("循环执行", lambda: self.start_cycle("循环撤退"), "loop"),
+            ("执行一轮", lambda: self.start_cycle("执行一轮"), "loop"),
+            ("循环执行", lambda: self.start_cycle("循环执行"), "loop"),
         )):
             buttons.columnconfigure(column, weight=1)
             role = "Primary" if column == 3 else "Quiet"
@@ -206,7 +224,7 @@ class PresetEditor:
             if column > 0:
                 self.desk.controls.append(button)
         ttk.Label(frame, textvariable=self.note, style="RaidCardBody.TLabel", wraplength=480).grid(
-            row=2, column=0, columnspan=2, sticky="w")
+            row=3, column=0, columnspan=2, sticky="w")
 
     def show(self):
         for _, _, row in self.row_vars:
@@ -225,6 +243,7 @@ class PresetEditor:
             self.data[f"raid_{n}"] = self.names[n].get().strip()
         self.data[f"hp_thresholds_{self.number}"] = rows
         self.data.update(filter_1=self.filter_first.get(), one_cycle_url=self.url.get().strip(),
+                         one_cycle_method=self.method.get(),
                          fallback_list_url=self.fallback.get().strip(), list_scroll_max=scroll,
                          preset=self.number, mode=MODES[self.mode.get()])
 

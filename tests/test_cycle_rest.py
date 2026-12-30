@@ -52,7 +52,8 @@ class CycleRestTests(unittest.TestCase):
         self.t += seconds
         return True
 
-    def round(self, target):
+    def round(self, target, *, method):
+        self.assertEqual(method, "full")
         self.assertEqual(target, TARGET)
         self.assertEqual(self.rt.phase, "one_cycle")
         self.starts.append(self.t)
