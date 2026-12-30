@@ -147,7 +147,7 @@ def mmss(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
-APP_VERSION = "5.2.6"
+APP_VERSION = "5.2.7"
 MASCOT_LABELS = {"random": "隨機", "dragon": "防禦龍", "cat": "極其貓", "whale": "哦鯨鯨"}
 
 
@@ -197,6 +197,7 @@ class Desk(ConsoleViews):
         self.auto_run = False
         self.cycle_resting = False
         self.follow_tiers = tk.BooleanVar(value=True)
+        self.dual_finder = tk.BooleanVar(value=False)
         self.backend = tk.StringVar(value="cdp")
         self.water_profile = tk.BooleanVar(value=water.FILE.is_file())
         self.skip_cutin = tk.BooleanVar(value=True)
@@ -440,15 +441,16 @@ class Desk(ConsoleViews):
                 side="left", padx=8
             )
 
-        caption(self.current, "选择副本", 0)
-        caption(
-            self.current,
-            "游戏内选好 Finder / 救援検索，助手不切换面板",
-            0,
-            1,
-            C.ACCENT,
-        )
+        source = field(self.current, 0, "选择副本")
+        for label, dual in (("跟随 Finder 当前面板", False), ("双 Boss 低血量 · 4 ↔ 3", True)):
+            radio = ttk.Radiobutton(source, text=label, variable=self.dual_finder,
+                                    value=dual, command=self.switch_mode, style="RaidCard.TRadiobutton")
+            radio.pack(side="left", padx=(0, 12))
+            self.controls.append(radio)
         method = field(self.current, 1, "选房方式")
+        self.standard_methods = method
+        self.dual_methods = tk.Label(self.current, text=cdp_session.dual.RULE, fg=C.ACCENT,
+                                     bg=C.SURFACE, anchor="w", justify="left", wraplength=432)
         for label, enabled in (
             ("按人数和 HP 跨页筛选", True),
             ("刷新后按顺序选房", False),
@@ -472,9 +474,10 @@ class Desk(ConsoleViews):
             justify="left",
             wraplength=540,
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=1)
-        self.panel_hint()
         caption(self.current, "战斗方式", 3)
-        caption(self.current, "沿用当前队伍，直接点参战 OK，开启 FULL", 3, 1)
+        self.battle_hint = DisplayVar()
+        tk.Label(self.current, textvariable=self.battle_hint, bg=C.SURFACE, fg=C.INK,
+                 anchor="w", justify="left", wraplength=450).grid(row=3, column=1, sticky="w")
         checks = tk.Frame(self.current, bg=C.SURFACE)
         checks.grid(row=4, column=0, columnspan=2, sticky="w")
         self.current_water = ttk.Checkbutton(
@@ -760,11 +763,26 @@ class Desk(ConsoleViews):
             self.mascot_summary_text.set(text)
 
     def panel_hint(self):
+        rotating = self.dual_finder.get() and self.backend.get() == "cdp"
+        if rotating:
+            self.standard_methods.grid_remove()
+            self.dual_methods.grid(row=1, column=1, sticky="w", pady=1)
+        else:
+            self.dual_methods.grid_remove()
+            self.standard_methods.grid()
+        self.battle_hint.set("有 Salute 或「応援する」就点，完成或到 TURN 2 返回"
+                             if rotating else "沿用当前队伍，直接点参战 OK，开启 FULL")
         self.panel_rule.set(
-            "优先 1 人 HP ≥ 90%  ·  1–2 人 ≥ 50%    3–4 人 ≥ 70%    5 人起 ≥ 90%"
+            "未满即选 · 4 号开 FULL，3 号入场刷新一次，无应援就开 FULL"
+            if rotating else "优先 1 人 HP ≥ 90%  ·  1–2 人 ≥ 50%    3–4 人 ≥ 70%    5 人起 ≥ 90%"
             if self.follow_tiers.get()
             else "取刷新后首个可确认的未满房间，不设置 HP 门槛"
         )
+        self.current_water.configure(state="normal" if not rotating and water.FILE.is_file() else "disabled")
+        self.cutin_choice.configure(state="disabled" if rotating else "normal")
+        if self.backend.get() == "cdp":
+            self.subtitle.set("双 Boss 低血量   /   后台 CDP" if rotating else "跟随 Finder 当前面板   /   后台 CDP")
+            self.start_buttons[3].configure(text=trad("开始双 Boss" if rotating else "开始当前面板"))
 
     def switch_mode(self):
         cdp = self.backend.get() == "cdp"
@@ -776,19 +794,14 @@ class Desk(ConsoleViews):
             self.current.grid_remove()
             self.cdp_form.grid_remove()
             self.front.grid()
-        self.subtitle.set(
-            "跟随 Finder 当前面板   /   后台 CDP"
-            if cdp
-            else "自动识别列表   /   前台窗口"
-        )
-        self.start_buttons[3].configure(text=trad("开始当前面板" if cdp else "开始参战"))
+            self.subtitle.set("自动识别列表   /   前台窗口")
+            self.start_buttons[3].configure(text=trad("开始参战"))
+        self.panel_hint()
         self.chrome_btn.configure(state="normal" if cdp else "disabled")
-        self.current_water.configure(
-            state="normal" if water.FILE.is_file() else "disabled"
-        )
         if not self.alert:
             self.status.set(
-                "在游戏内选好副本，先用「只读检查窗口」确认名称"
+                "请先在游戏内把 Finder 第 4 栏设为 Zero，第 3 栏设为 Hexa"
+                if cdp and self.dual_finder.get() else "在游戏内选好副本，先用「只读检查窗口」确认名称"
                 if cdp
                 else "前台仅识别英文大巴或日文七剑，切换窗口会停止"
             )
@@ -937,16 +950,18 @@ class Desk(ConsoleViews):
         from tkinter import messagebox
 
         if self.backend.get() == "cdp":
+            rotating = self.dual_finder.get()
             lines = [
-                "将操作专用 Chrome 当前 Finder 面板，不主动换本。",
+                "将轮换 Finder 第 4 与第 3 栏。\n" + cdp_session.dual.RULE
+                if rotating else "将操作专用 Chrome 当前 Finder 面板，不主动换本。",
                 self.panel_rule.get(),
                 "直接确认参战 OK，不核对队伍。请先选好队伍。参战可能消耗 EP。",
-                "开启 FULL。三场上限后等待并检查 Recent。",
+                "有应援就点 Salute／応援する 并返回列表。三场上限后等待并检查 Recent。",
                 "Joined 满 3 场时每 30 秒复查，少于 3 场才回 Finder。",
             ]
-            if self.water_profile.get() and water.FILE.is_file():
+            if not rotating and self.water_profile.get() and water.FILE.is_file():
                 lines.append("仅英文大巴检查 READY 或 FULL，召唤后复查 FA。")
-            if self.skip_cutin.get():
+            if not rotating and self.skip_cutin.get():
                 lines.append("普通 FULL 识别到帕西瓦尔三技动画后刷新一次。")
             if self.cleanup.get():
                 lines.append("会打开未确认战斗的结算页。")
@@ -970,8 +985,9 @@ class Desk(ConsoleViews):
         bounds = self.low.get(), self.high.get()
         if self.backend.get() == "cdp":
             return finder_panel.Current(
+                dual=self.dual_finder.get(),
                 tiered=self.follow_tiers.get(),
-                water=self.water_profile.get() and water.FILE.is_file(),
+                water=not self.dual_finder.get() and self.water_profile.get() and water.FILE.is_file(),
                 max3_rest=bounds,
                 list_scroll_max=self.list_scroll_max.get(),
             )
@@ -1010,7 +1026,7 @@ class Desk(ConsoleViews):
                     opts,
                     full=kind == "join",
                     auto_resume=kind == "join" and self.auto_resume.get(),
-                    skip_cutin=self.skip_cutin.get(),
+                    skip_cutin=self.skip_cutin.get() and not self.dual_finder.get(),
                     cleanup=self.cleanup.get(),
                     unclaimed_every=self.unclaimed_every.get(),
                     unclaimed_max=self.unclaimed_max.get(),
@@ -1197,9 +1213,7 @@ class Desk(ConsoleViews):
             state="disabled" if on or self.backend.get() != "cdp" else "normal"
         )
         if not on:
-            self.current_water.configure(
-                state="normal" if water.FILE.is_file() else "disabled"
-            )
+            self.panel_hint()
         self.rest_btn.config(
             state="disabled"
             if self.clock.until is not None and self.clock.left() > 0

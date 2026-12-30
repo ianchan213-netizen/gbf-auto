@@ -62,7 +62,14 @@ def run_rules(kind, options, *, minutes, backend, preset=None):
         if preset["mode"] == "presets":
             rows.append(("捲動上限", str(preset["list_scroll_max"])))
     game = getattr(options, "game", options)
-    if kind in ("join", "preview") and hasattr(game, "tiered"):
+    if kind in ("join", "preview") and getattr(game, "dual", False) is True:
+        from cdp_engine.dual import RULE
+        rows.extend([("選房規則", "雙 Boss · Finder 4 ↔ 3 · 未滿 6 人"),
+                     ("人數／HP 門檻", RULE),
+                     ("戰鬥方式", "沿用目前編成，應援完成或到 TURN 2 回到 Finder"),
+                     ("三場上限等待", f"{game.max3_rest[0]}–{game.max3_rest[1]} 秒"),
+                     ("列表捲動上限", str(game.list_scroll_max))])
+    elif kind in ("join", "preview") and hasattr(game, "tiered"):
         rows.extend([("選房規則", "依人數分檔檢查 HP" if game.tiered else "首個可確認的未滿房間"),
                      ("水隊檢查", "開啟" if game.water else "關閉"),
                      ("三場上限等待", f"{game.max3_rest[0]}–{game.max3_rest[1]} 秒"),
@@ -90,12 +97,17 @@ def protection_rules(kind, options, *, backend, minutes, preset=None, cfg=None):
     if kind in ("join", "preset"):
         cycle = kind == "preset" and (preset or {}).get("mode") in ("once", "loop")
         method = preset.get("one_cycle_method", "full") if cycle else "full"
-        if method == "full":
+        rotating = kind == "join" and getattr(getattr(options, "game", options), "dual", False) is True
+        if rotating:
+            rows.extend([("雙 Boss 入場", "第 4 欄開 FULL，第 3 欄先重新整理一次，沒有應援就開 FULL"),
+                         ("應援優先", "看到 Salute 或「応援する」按一次，確認彈窗關閉就回 Finder")])
+        elif method == "full":
             rows.append(("全局戰鬥刷新", "進本後 30% 機率刷新 1 次；TURN 1 FULL 後隨機 10–15 秒刷新 1 次"))
         else:
             rows.append(("直接攻擊", "TURN 1 按一次 ATTACK，不開 FULL，不重按"))
             rows.append(("未擊倒時", "停在 TURN 2 提醒" if method == "attack" else "確認 TURN 2 後撤退"))
-        rows.append(("靜止刷新", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒 · 畫面變化後重新計時"))
+        if not rotating:
+            rows.append(("靜止刷新", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒 · 畫面變化後重新計時"))
         if kind == "preset":
             if cfg is None:
                 from gbf_config import defaults

@@ -291,6 +291,7 @@ class Page:
             "list",
             "state",
             "panel",
+            "dual",
             "top",
             "next",
             "recent",
@@ -321,7 +322,7 @@ class Page:
                 raise Unsafe("用户已停止") from exc
             except RuntimeError as exc:
                 # A navigation may replace the document while a read is in flight.
-                if request not in {"state", "list", "panel", "recent"} or not re.search(
+                if request not in {"state", "list", "panel", "dual", "recent"} or not re.search(
                     r"Execution context was destroyed|Cannot find context",
                     str(exc),
                     re.IGNORECASE,
@@ -340,7 +341,7 @@ class Page:
             raise BackupLimit("同时救援已达三场")
         if self.runtime:
             values = {"turn": result.get("turn")}
-            if request in {"list", "panel", "recent"}:
+            if request in {"list", "panel", "dual", "recent"}:
                 values["cards_seen"] = len(result.get("cards") or [])
             self.runtime.stats(**values)
             if not self.runtime.paused and not self.runtime.stop_requested:
@@ -390,11 +391,17 @@ class Page:
             can_inspect and result.get("dialog") and result["ok"] and modal is not None
         )
         full = bool(single_ok and notice.FULL_DIALOG.fullmatch(modal))
+        if single_ok and notice.OTHER_REFUSAL.fullmatch(modal):
+            # Same one-action refusal path. Never match a generic OK, a
+            # resource warning, or a bare fragment elsewhere on the page.
+            full = True
+            result["rejectedRoom"] = modal
         waiting_ok = can_inspect and notice.FULL.search(text)
         image = None
         if (
             notice.FILE.is_file()
             and not (full or waiting_ok or result.get("problem"))
+            and not (result.get("partyDialog") and current_raid_ok(result))
             and (
                 (not result["ok"] and is_limit(result["text"]))
                 or (
@@ -437,7 +444,8 @@ class Page:
                 ),
             )
         if full or waiting_ok:
-            other = notice.FULL.sub("", text)
+            other = (text.replace(modal, "", 1) if result.get("rejectedRoom")
+                     else notice.FULL.sub("", text))
             if (
                 has_limit(result)
                 or PROBLEM.search(other)
@@ -527,6 +535,34 @@ class Page:
         self._capture()
         self._dispatch(state["ok"], state, confirm_entry=True, direct_entry=True)
 
+    def finder_choice(self, state, locate):
+        """One fresh DOM read from selection to mouse-down. No saved screen coordinates."""
+        self._writable()
+        current = self.state("dual")
+        if self.pending_entry or self.runtime and (self.runtime.paused or self.runtime.stop_requested):
+            raise CancelSelection("已取消本次选房")
+        if (current["url"] != ASSIST or state["url"] != ASSIST
+                or not current.get("panelVisible") or current.get("busy")
+                or any(current.get(k) for k in ("ok", "dialog", "done"))
+                or any(current.get(k) != state.get(k) for k in
+                       ("epoch", "slot", "width", "height"))):
+            raise TargetChanged("Finder 正在变化，已取消旧点击")
+        point = locate(current)
+        if not point:
+            raise TargetChanged("面板或房间已变化，重新检查")
+        self._send_click(point, current)
+
+    def press_salute(self, state):
+        """Only a unique, visible action in the same raid's support dialog."""
+        self._writable()
+        from .salute import same_action
+        current = self.state()
+        if (not re.fullmatch(re.escape(ORIGIN) + r"/#raid(?:_multi)?/\d+/?", current["url"])
+                or not same_action(state, current)):
+            return False
+        self._send_click(current["salute"]["point"], current)
+        return True
+
     def _dispatch(self, point, state, *, recheck_row=None, confirm_entry=False, direct_entry=False):
         self._writable()
         # A verification form may appear during OCR or target checking.
@@ -541,6 +577,8 @@ class Page:
             else "state"
         )
         guard = self.state(request)
+        if guard.get("salute") and not state.get("salute"):
+            raise TargetChanged("出现应援提示，重新检查")
         if direct_entry and (self.pending_entry or not current_raid_ok(guard)):
             raise Unsafe("参战 OK 不再可用或已确认，未点击")
         checked = (
@@ -562,6 +600,7 @@ class Page:
             "cutin",
             "cancel",
             "partyDialog",
+            "salute",
             "controlsBlocked",
             "pending",
             "refresh",
@@ -727,6 +766,7 @@ class Page:
             latest = self.state(allow_limit=limit, inspect_refusal=not limit)
             if (
                 not matches(latest)
+                or state.get("rejectedRoom") != latest.get("rejectedRoom")
                 or latest["done"]
                 or any(
                     state[k] != latest[k]
@@ -776,6 +816,8 @@ class Page:
             Target.read(state).require(latest)
         else:
             latest = self.state()
+        if field in ("full", "attack") and latest.get("salute"):
+            raise TargetChanged("出现应援提示，重新检查")
         if (
             not state.get(field)
             or latest.get(field) != state[field]
@@ -840,7 +882,7 @@ class Page:
             recheck_row=lambda current: recheck(old, current["cards"], pbhl),
         )
 
-    def reload(self, previous, *, recovery=False, limit=False):
+    def reload(self, previous, *, recovery=False, limit=False, joined=False):
         self._writable()
         if previous.get("view") == "recent":
             current = self.state("recent")
@@ -863,14 +905,25 @@ class Page:
                 if "roomFull" in current:
                     raise RoomFull(current)
                 raise Unsafe("选人提示已变化，未刷新")
+        if current.get("salute"):
+            raise TargetChanged("出现应援提示，未刷新")
+        if joined:
+            # A confirmed new raid can begin rendering the turn or a cut-in
+            # between these reads. Guard the raid ID and document, not the HUD.
+            if (not self.pending_entry or not re.fullmatch(
+                    re.escape(ORIGIN) + r"/#raid(?:_multi)?/\d+/?", previous["url"])):
+                raise Unsafe("无法核实参战，未刷新")
+            if (current.get("dialog") or current["ok"] or current["done"]
+                    or current["url"] != previous["url"] or current["epoch"] != previous["epoch"]):
+                raise TargetChanged("进场画面变化，重新检查")
         limit_ok = limit and has_limit(previous) and has_limit(current)
         if limit and not limit_ok:
             raise Unsafe("上限提示已变化，未刷新")
         if not current.get("epoch") or current["epoch"] == self.reload_epoch:
             raise Unsafe("无法确认上一次刷新完成，未重复刷新")
         if (
-            (current["url"], current["epoch"], current["turn"])
-            != (previous["url"], previous["epoch"], previous["turn"])
+            (current["url"], current["epoch"]) != (previous["url"], previous["epoch"])
+            or (not joined and current["turn"] != previous["turn"])
             or (
                 current["ok"]
                 and not limit_ok
@@ -878,7 +931,7 @@ class Page:
                 and not (recovery and TRANSIENT.search(current["text"]))
             )
             or current["done"]
-            or (not recovery and current["cutin"] != previous["cutin"])
+            or (not joined and not recovery and current["cutin"] != previous["cutin"])
         ):
             raise Unsafe("刷新前页面已变化")
         self._writable()
@@ -903,6 +956,17 @@ class Page:
             )
         ):
             raise Unsafe("选人页或按钮已变化，未跳转")
+        if (current.get("salute") and url == ASSIST and self.control_notice
+                and not recovery and after_refusal is None):
+            # A wipe can render just after the last TURN 2 sample.
+            from .battle import salute_if_present
+            previous_url = current["url"]
+            salute_if_present(self, current, self.control_notice)
+            current = self.state()
+            if current["url"] != previous_url and not current.get("done"):
+                raise Unsafe("应援期间页面变化，未跳转")
+        if current.get("salute"):
+            raise Unsafe("应援弹窗尚未处理，未跳转")
         if current["ok"] and not (
             after_refusal is not None
             or current["done"]

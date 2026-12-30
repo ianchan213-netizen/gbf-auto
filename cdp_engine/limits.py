@@ -60,7 +60,8 @@ def handle_full(page, first, emit):
             break
         if current["roomFull"] and page.dismiss_full(current):
             page.pending_entry = False
-            emit("房间已满 · 已点一次弹窗 OK，返回 Finder")
+            reason = "房间已满或已结束" if current.get("rejectedRoom") else "房间已满"
+            emit(reason + " · 已点一次弹窗 OK，返回 Finder")
             return_to_assist(page, current)
             return
         page.sleep(0.2)

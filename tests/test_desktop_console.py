@@ -43,6 +43,14 @@ class PreferencesTests(unittest.TestCase):
         self.assertEqual(ui.read_settings(self.path, {})[0], self.values)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
+    def test_dual_finder_opt_in_and_older_desktop_json(self):
+        ui.write_settings(self.path, self.values | {"dual_finder": True})
+        self.assertTrue(ui.read_settings(self.path, {})[0]["dual_finder"])
+        old = json.loads(self.path.read_text(encoding="utf-8-sig"))
+        del old["values"]["dual_finder"]
+        self.path.write_text(json.dumps(old), encoding="utf-8")
+        self.assertEqual(ui.read_settings(self.path, {})[0], self.values)
+
     def test_webui_flat_and_wrapped_only_import_shared_keys(self):
         web = {
             "max3_rest": [110.0, 140.0],

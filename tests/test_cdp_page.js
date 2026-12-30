@@ -323,3 +323,81 @@ for(const text of ['Players who have continuously accessed the game', 'Required 
   assert.equal(probe('state').verification,true);
 }
 console.log('Verification form and partial text checks OK.');
+
+// Rotating Finder panels, nested Joined markers, and lower rows.
+objects.clear();
+document.body.innerText = 'Backup Requests Recent Finder';
+location.hash='#quest/assist';
+location.href=origin+'/'+location.hash;
+const dualTab = slot => {
+  const tab = element(110*slot,275,'');
+  tab.className='btn-search-switch slot'+slot+(slot===4?' active':'');
+  tab.matches = s => s==='.slot'+slot;
+  return tab;
+};
+objects.set('.btn-search-switch', [dualTab(3),dualTab(4)]);
+const dualRows=[410,516,622,980].map((y,i)=>{
+  const el=element(260,y,'Dark Rapture Zero');
+  el.className='btn-multi-raid';
+  el.dataset.raidId=String(4141+i);
+  el.querySelectorAll=()=> i===1?[icon]:i===2?[host]:[];
+  el.querySelector=s=>({
+    '.txt-raid-name':{textContent:'Dark Rapture Zero'},
+    '.prt-flees-in':{textContent:'5/6'},
+    '.prt-raid-gauge-inner':{style:{width:i===0?'19.9%':'20%'}},
+    '.prt-remaining-time':{textContent:'00:09:30'}
+  })[s]||null;
+  return el;
+});
+objects.set('div.btn-multi-raid', dualRows);
+const dualView=probe('dual');
+assert.equal(dualView.slot,4);
+assert.deepEqual([...dualView.switches[3]],[330,275]);
+assert.equal(dualView.cards[0].hp,19.9);
+assert.equal(dualView.cards[0].count,5);
+assert.equal(dualView.cards[0].capacity,6);
+assert.deepEqual([...dualView.cards].map(r=>r.joined),[false,true,false]);
+assert.equal(dualView.below[0].key,'4144');
+assert.equal(dualView.below[0].point,null);
+objects.set('.prt-loading,.loading,[aria-busy="true"]',[element(99,99,'Loading')]);
+assert.equal(probe('dual').busy,true);
+objects.clear();
+console.log('Dual Finder slots, card status and offscreen HP checks OK.');
+
+const supportSelector='.pop-show,.pop-usual,.prt-popup,[role="dialog"]';
+for (const [lang,title,copy,no,yes] of [
+  ['en','Salute Participants','Salute to activate\nthis status buff for all remaining players.','Cancel','Salute'],
+  ['ja','参戦メンバーの応援','このマルチバトルの参戦メンバーを\n応援することで、残りのメンバーに以下の強化効果が得られます。','キャンセル','応援する']
+]) {
+  objects.clear();
+  location.hash='#raid_multi/123';
+  location.href=origin+'/'+location.hash;
+  const modal=element(244,206,[title,copy,no,yes].join('\n'));
+  const negative=element(110,420,no);
+  const positive=element(340,420,yes);
+  const buttons=[negative,positive];
+  modal.querySelectorAll=()=>buttons;
+  negative.matches=s=>s.includes('.btn-usual-cancel');
+  positive.matches=s=>s==='.btn-usual-ok';
+  document.body.innerText=modal.innerText;
+  objects.set(supportSelector,[modal]);
+  assert.equal(probe('state').salute.lang,lang);
+  assert.deepEqual([...probe('state').salute.point],[340,420]);
+  positive.innerText='';
+  assert.deepEqual([...probe('state').salute.point],[340,420]);
+  positive.innerText=yes;
+  positive.noPointer=true;
+  assert.equal(probe('state').salute.point,null);
+  positive.noPointer=false;
+  const duplicate=element(320,525,yes);
+  buttons.push(duplicate);
+  assert.equal(probe('state').salute.point,null);
+  buttons.pop();
+  modal.innerText='Restore EP? '+no+' '+yes;
+  assert.equal(probe('state').salute,null);
+  modal.innerText=[title,copy,no,yes].join('\n');
+  location.hash='#quest/assist';
+  location.href=origin+'/'+location.hash;
+  assert.equal(probe('state').salute,null);
+}
+console.log('Salute and 応援する dialog checks OK.');

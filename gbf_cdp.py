@@ -41,7 +41,7 @@ from PIL import Image
 import cdp
 import gbf_config
 from battle_refresh import BattleRefresh
-from cdp_engine import policy
+from cdp_engine import policy, salute
 from cdp_engine.idle import IdleWatch, IDLE_MAX_SECONDS, fingerprint
 from cdp_engine.targets import INTERACTABLE_JS
 from cdp_engine.verification import (CHALLENGE_MARK_SELS, FORM_JS, challenge_signals,
@@ -621,6 +621,8 @@ PROBE_JS = """
   } catch (e) {}
   const url = String(document.URL);
   const onQuestResult = url.includes('#result/');
+  __HELPERS__
+  const support = __salute();
   return {
     turn: onQuestResult && !vis(document.querySelector('#js-turn-num-count')) ? null : digits || null,
     ready: vis(document.querySelector(__AUTO_SEL__)),
@@ -628,7 +630,9 @@ PROBE_JS = """
       document.querySelector(__AUTO_SEL__)?.matches(
         '[aria-pressed="true"],.active,.on,.is-active,.btn-auto-on'),
     attack: vis(document.querySelector('.btn-attack-start')),
-    dialog: [...document.querySelectorAll(__OK_SEL__)].some(vis) ||
+    epoch: performance.timeOrigin,
+    salute: support,
+    dialog: !!support || [...document.querySelectorAll(__OK_SEL__)].some(vis) ||
       (onQuestResult && [...document.querySelectorAll('.pop-show,.pop-usual,[role="dialog"]')].some(vis)),
     result: url.includes('#result_multi/') || url.includes('#result/empty/'),
     url: url,
@@ -657,6 +661,7 @@ def _probe_js():
         # cut-in 的 selector 只在真的要跳過動畫時才編進 probe，不然每輪白做一次查詢
         cutin_sels = list(CFG['cutin_sels']) if SKIP_CUTIN else []
         js = (PROBE_JS
+              .replace('__HELPERS__', INTERACTABLE_JS)
               .replace('__FORM_JS__', FORM_JS)
               .replace('__MARK_SELS__', _jstr(list(CHALLENGE_MARK_SELS)))
               .replace('__CUTIN_SELS__', _jstr(cutin_sels))
@@ -816,6 +821,8 @@ def wait_battle_ready(timeout=45.0, honor_safe_stop=True, allow_attack=False, *,
                     deadline = min(hard_end, time.time() + max(0, remaining) + CFG['poll_max'])
             else:
                 idle.reset()
+        elif st.get('salute'):
+            return st
         elif not st.get('dialog') and turn_number(st) is not None and (
             st.get('ready') or (allow_attack and st.get('attack')
             and not st.get('dialog') and not st.get('cutin')
@@ -1038,10 +1045,38 @@ def click_close(fallback=None):
     return False
 
 
+def _finish_raid_salute(st, expected_url=None):
+    """Preset raids share the desktop dialog checks. Read-only probes never send input."""
+    if not st or not st.get('salute'):
+        return False
+    check_stop()
+    check_challenge(st)
+    if expected_url and st.get('url') != expected_url:
+        raise salute.SaluteError('應援前戰鬥已切換，未繼續')
+
+    def read():
+        check_stop()
+        fresh = _battle_state_raw()
+        check_challenge(fresh)
+        return fresh
+
+    def press(snapshot):
+        point = snapshot['salute']['point']
+        return click_viewport(*point, jit=0, label='Salute',
+                              guard=lambda x, y: [x, y] == point and salute.same_action(snapshot, read()))
+
+    if not salute.acknowledge(st, read=read, press=press, sleep=sleep_i, emit=log):
+        raise salute.SaluteError('應援畫面已變更，未重複操作')
+    return_to_list()
+    return True
+
+
 def attack_fallback():
     """One attack only when the battle has no visible FULL control."""
     st = _battle_state_raw()
     check_challenge(st)
+    if _finish_raid_salute(st):
+        return True
     if (not st or st.get('ready') or not st.get('attack') or not turn_number(st)
             or st.get('dialog') or st.get('result') or st.get('cutin')
             or not re.search(r'#raid(?:_multi)?/', st.get('url') or '')):
@@ -1052,6 +1087,8 @@ def attack_fallback():
     sleep_i(rnd(5, 10))
     fresh = _battle_state_raw()
     check_challenge(fresh)
+    if _finish_raid_salute(fresh, st.get('url')):
+        return True
     if fresh.get('result'):
         return_to_list()
         return True
@@ -1990,6 +2027,10 @@ def run(dry=False):
             # ---- 戰鬥：等 DOM 說「可以出招」-> reload 清入場動畫 -> 點擊 FULL -> 等回合轉 ----
             set_phase('battle')
             st = wait_battle_ready(45, allow_attack=True)
+            if _finish_raid_salute(st):
+                if record_fallback():
+                    return
+                continue
             if st and not st.get('ready'):
                 if attack_fallback():
                     if record_fallback():
@@ -2010,6 +2051,10 @@ def run(dry=False):
             if refresh_rule.entered():
                 log('全局規則 · 入場 30% 機率刷新一次')
                 st = reload_and_wait_battle(45, allow_attack=True)
+                if _finish_raid_salute(st, battle_url):
+                    if record_fallback():
+                        return
+                    continue
             if st and not st.get('ready'):
                 if attack_fallback():
                     if record_fallback():
@@ -2053,6 +2098,9 @@ def run(dry=False):
                 polls += 1
                 st = battle_state()
                 check_challenge(st)
+                if _finish_raid_salute(st, battle_url):
+                    broke, to_list = True, False
+                    break
                 # 只有 probe 說「畫面跳出東西」或每 text_every 輪，才做昂貴的 innerText
                 txt = None
                 if bool(st.get('dialog')) or bool(st.get('result')) \
@@ -2115,6 +2163,9 @@ def run(dry=False):
                     # 回合數字就永遠不會動，整場會空轉到 battle_turn_wait 逾時 ——
                     # 這才是之前量到「變慢」的原因，不是 reload 本身貴。
                     st2 = wait_battle_ready(CFG['anim_skip_ready_wait'])
+                    if _finish_raid_salute(st2, battle_url):
+                        broke, to_list = True, False
+                        break
                     if st2 and battle_url and st2.get('url') != battle_url:
                         log('全局規則 · 刷新後戰鬥已切換，停止操作')
                         return
@@ -2158,6 +2209,9 @@ def run(dry=False):
         except StopRequested as e:
             # 「立即停止」：所有等待點都會拋這個，這裡就是它的終點。
             log('已收到立即停止要求（%s）-> 不再送出任何輸入' % e)
+            return
+        except salute.SaluteError as exc:
+            stop_and_capture(str(exc), kind='stop')
             return
         except NeedsLogin:
             # 要人手介入，不是「未預期例外」：直接往上拋給 run_session 決定結束原因

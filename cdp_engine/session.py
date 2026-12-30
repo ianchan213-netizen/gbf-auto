@@ -10,7 +10,7 @@ from raid_session import Options, Resting, Stalled, is_finder, run_session
 from raid_vision import Unsafe, VerificationRequired, party_check, scan
 from siete_session import SieteOptions
 
-from . import browser, finder, panel, siete, water
+from . import browser, dual, finder, panel, siete, water
 from .battle import full_turn, water_turn
 from .entry import confirm_entry, dimensions, inspect_entry
 from .limits import (
@@ -84,6 +84,9 @@ def redetect(page, config, emit, *, target=None):
     emit("返回救援列表，重新检测副本")
     page.navigate(ASSIST, recovery=True)
     if isinstance(config.game, panel.Current):
+        if config.game.dual:
+            dual.preview(dual.wait_list(page), emit)
+            return
         panel.preview(panel.wait_list(page, target), config.game, emit)
         return
     for _ in range(40):
@@ -138,8 +141,9 @@ class Controller:
     def run(self):
         cfg = self.config
         dynamic = isinstance(cfg.game, panel.Current)
+        rotating = dynamic and cfg.game.dual
         if dynamic:
-            script = siete.CurrentFinder(self.page, cfg, self.emit)
+            script = (dual.DualFinder if rotating else siete.CurrentFinder)(self.page, cfg, self.emit)
             self.page.runtime = cfg.runtime
             self.page.control_notice = self.emit
             if cfg.auto_resume:
@@ -193,6 +197,8 @@ class Controller:
                             and cfg.unclaimed_every > 0
                             and self.count % cfg.unclaimed_every == 0
                         )
+                    elif rotating:
+                        self.recovered = False
                     elif dynamic and self.recovered and not self.page.pending_entry:
                         # A working Finder can legitimately run for many rounds
                         # without a join. Do not reset on a reload alone.
@@ -227,7 +233,9 @@ class Controller:
                 continue
             except (Stalled, TimeoutError) as exc:
                 refused = isinstance(exc, SupporterProblem)
-                if dynamic and script.target is None and not refused:
+                if rotating and self.page.pending_entry:
+                    raise Unsafe("参战已送出，未重复操作或刷新战斗") from exc
+                if dynamic and not rotating and script.target is None and not refused:
                     raise Unsafe(
                         "还未确认 Finder 面板，请等待列表加载后重新开始"
                     ) from exc
@@ -242,10 +250,10 @@ class Controller:
                         self.page.reload(exc.state, recovery=True)
                         return_to_assist(self.page, exc.state, refreshed=True)
                         if dynamic:
-                            if script.target is None:
+                            if not rotating and script.target is None:
                                 raise Unsafe("已刷新，请先确认 Finder 面板再启动")
                             script.wait_list()
-                    elif dynamic:
+                    elif dynamic and not rotating:
                         redetect(self.page, cfg, self.emit, target=script.target)
                     else:
                         redetect(self.page, cfg, self.emit)
@@ -297,6 +305,9 @@ def work(kind, config, emit, stop, clock, inspect_image):
                 log("已达三场救援上限 · 只读检查未点击")
                 return
             if dynamic and not supporter(current):
+                if config.game.dual:
+                    dual.preview(page.state("dual"), log)
+                    return
                 panel.preview(page.state("panel"), config.game, log)
                 return
             if (jp or dynamic) and supporter(current):

@@ -43,7 +43,8 @@ def dimensions(state, image):
 
 
 def confirm_entry(
-    page, check_party, emit, now, team_message, *, seofon=False, current_team=False
+    page, check_party, emit, now, team_message, *, seofon=False, current_team=False,
+    fast=False,
 ):
     """Use the game's OK for current-team raids, with image fallback for older layouts."""
     deadline = now() + 18
@@ -53,7 +54,7 @@ def confirm_entry(
     reason = "页面尚未就绪"
     frames = 0
     while now() < deadline:
-        page.sleep(0.3)
+        page.sleep(0.05 if fast else 0.3)
         state = page.state()
         text = state["text"]
         if not supporter(state):
@@ -82,7 +83,13 @@ def confirm_entry(
         if current_team and current_raid_ok(state):
             page.confirm_current_raid(state)
             emit(f"{team_message} · 已点网页 OK")
-            return
+            return state["url"]
+        if fast:
+            # A pending supporter screen often takes several frames to paint.
+            # Never interpret a loading frame or a different modal as entry.
+            if state.get("dialog") and not state.get("partyDialog") and state.get("ok"):
+                raise Unsafe("选人页出现其他弹窗，未点参战 OK")
+            continue
         if current_team and state.get("dialog") and not state.get("partyDialog"):
             raise Unsafe("编成页上有其他弹窗，未点参战 OK")
         image = page.frame()

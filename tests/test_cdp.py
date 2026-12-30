@@ -350,7 +350,9 @@ class FakeTab(object):
         self.expressions.append(expression)
         # Only classify the operation itself. Common helper definitions also mention raid cards.
         expression = expression.replace(g.INTERACTABLE_JS, '')
-        if 'performance.timeOrigin' in expression:
+        # Only the stand-alone document-token read returns a number. A battle
+        # probe now includes the same field alongside TURN and Salute.
+        if expression.strip() == 'performance.timeOrigin':
             return self.time_origin
         # 新版把「讀網址」與「讀標題」合併成一次呼叫（GBF_INFO_JS），
         # 這裡要排在單獨的 location.href / document.title 之前判斷。
