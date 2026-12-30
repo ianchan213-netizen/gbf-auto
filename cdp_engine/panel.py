@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from raid_session import Stalled, is_finder
 from raid_vision import Unsafe
 
-from . import finder, policy
+from . import finder, policy, rewards
 from .page import ASSIST, TargetChanged, loading
 
 
@@ -154,8 +154,18 @@ def preview(state, opts, emit):
 
 def wait_list(page, target=None):
     """An empty/loading list is transient. A different panel is not."""
+    modal_reads = 0
     for _ in range(30):
         state = page.state("panel")
+        if rewards.return_to_list(page, state, ASSIST):
+            continue
+        if state.get("ok") or state.get("dialog"):
+            modal_reads += 1
+            if modal_reads >= 6:
+                raise Unsafe("出现未识别弹窗，未继续")
+            page.sleep(0.4)
+            continue
+        modal_reads = 0
         if loading(state):
             page.sleep(0.4)
             continue
@@ -170,8 +180,6 @@ def wait_list(page, target=None):
                 return state
             except Stalled:
                 pass
-        elif state.get("ok") or state.get("dialog"):
-            raise Unsafe("出现未识别弹窗，未继续")
         page.sleep(0.4)
     raise Stalled("没有读到当前面板的副本名称和人数上限")
 
@@ -213,6 +221,8 @@ def search(page, target, opts, emit, on_dialog):
     for _ in range(15):
         page.sleep(0.4)
         fresh = page.state("panel")
+        if rewards.return_to_list(page, fresh, ASSIST):
+            return False
         if on_dialog(fresh):
             return False
         if loading(fresh):

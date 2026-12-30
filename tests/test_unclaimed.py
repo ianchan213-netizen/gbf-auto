@@ -45,7 +45,10 @@ class Game:
                 pendingReady=True,
             )
         if self.view == "result":
-            return state(url=f"{ASSIST.split('#')[0]}#result_multi/{1000 + self.remaining}")
+            return state(
+                url=f"{ASSIST.split('#')[0]}#result_multi/{1000 + self.remaining}",
+                resultView=True,
+            )
         return screen(english=False)
 
     def send(self, name, params, **kwargs):

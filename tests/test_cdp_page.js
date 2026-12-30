@@ -177,6 +177,26 @@ assert.equal(probe('state').partyDialog,false);
 ok.closest=cancel.closest=()=>null;
 objects.delete('.pop-show,.prt-popup,.pop-usual,[role="dialog"]');
 assert.deepEqual([...probe('state').partyBp],[2,0]);
+document.body.innerText='サポーター\ncb\nBP: 2 → 0\nこのクエストではエリクシールは使用できません';
+const deckButtons = {className:'prt-btn-deck'};
+ok.closest = s => s === '.btn-usual-ok.se-quest-start' ? ok :
+  s === '.pop-deck.supporter_raid > .prt-btn-deck' ? deckButtons :
+  s === '.pop-deck.supporter_raid .prt-btn-deck .btn-usual-ok.se-quest-start' ? ok : null;
+cancel.closest = s => s === '.btn-usual-cancel' ? cancel : null;
+cancel.parentElement = deckButtons;
+assert.equal(probe('state').raidDeck,true);
+assert.deepEqual([...probe('state').partyBp],[2,0]);
+cancel.parentElement = null;
+assert.equal(probe('state').raidDeck,true);
+assert.equal(probe('state').partyBp,undefined);
+const supporterHash = location.hash;
+location.hash = '#raid_multi/50';
+location.href = origin + '/' + location.hash;
+assert.equal(probe('state').staleEntryOk,true);
+ok.closest = cancel.closest = () => null;
+assert.equal(probe('state').staleEntryOk,undefined);
+location.hash = supporterHash;
+location.href = origin + '/' + location.hash;
 const fullMessage = "Battle\nThis raid battle is full. You can't participate.\nOK";
 const popup = element(300,520,fullMessage);
 const topOK = element(300,621,'OK');

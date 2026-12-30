@@ -25,7 +25,7 @@ from raid_session import (
 from raid_vision import Unsafe, VerificationRequired, check_heading
 
 from .idle import IdleWatch
-from . import notice, policy, unclaimed
+from . import notice, policy, rewards, unclaimed
 from .browser import ORIGIN, official
 from .limits import BackupLimit, RoomFull, has_limit, is_limit
 from .targets import with_targets
@@ -146,7 +146,10 @@ def validate(data, *, siete, recovery=False, classify=False):
             data["problem"] = True
     else:
         data["text"] = ""
-    data["done"] = bool(data.get("done")) or policy.is_result(text, data["url"])
+    data["done"] = (
+        bool(data.get("done")) or policy.is_result(text, data["url"])
+        or rewards.rendered_result(data)
+    )
     return data
 
 
@@ -409,6 +412,7 @@ class Page:
         if (
             notice.FILE.is_file()
             and not (full or waiting_ok or result.get("problem") or unclaimed.has_notice(result))
+            and not rewards.is_experience(result)
             and not (result.get("partyDialog") and current_raid_ok(result))
             and (
                 (not result["ok"] and is_limit(result["text"]))
@@ -591,6 +595,8 @@ class Page:
             raise Unsafe("参战 OK 不再可用或已确认，未点击")
         if direct_entry and guard.get("partyBp") != state.get("partyBp"):
             raise Unsafe("参战 BP 已变化或无法核实，未点击")
+        if direct_entry and state.get("raidDeck") and not guard.get("raidDeck"):
+            raise Unsafe("参战编成按钮已变化，未点击")
         checked = (
             "url",
             "epoch",
@@ -613,6 +619,8 @@ class Page:
             "salute",
             "controlsBlocked",
             "pending",
+            "resultView",
+            "resultLinks",
             "refresh",
         )
         changed = [key for key in checked if guard.get(key) != state.get(key)]
@@ -764,20 +772,27 @@ class Page:
     def dismiss_unclaimed(self, state):
         return self._dismiss_notice(state, unclaimed.has_notice, allow_unclaimed=True)
 
-    def _dismiss_notice(self, state, matches, **state_options):
+    def dismiss_experience(self, state):
+        dismissed = self._dismiss_notice(state, rewards.is_experience, experience=True)
+        if dismissed and self.control_notice:
+            self.control_notice("战斗结算 · 已确认经验值弹窗")
+        return dismissed
+
+    def _dismiss_notice(self, state, matches, *, experience=False, **state_options):
         """Guard the foreground notice, not the live list behind it."""
         self._writable()
-        if state["url"] != ASSIST and not supporter(state):
+        if not experience and (state["url"] != ASSIST and not supporter(state)):
             return False
 
-        if not matches(state) or not state["ok"] or state.get("done"):
+        if not matches(state) or not state["ok"] or bool(state.get("done")) != experience:
             return False
         for _ in range(2):
             latest = self.state(**state_options)
             if (
                 not matches(latest)
                 or state.get("rejectedRoom") != latest.get("rejectedRoom")
-                or latest["done"]
+                or bool(latest.get("done")) != experience
+                or (experience and rewards.experience_key(state) != rewards.experience_key(latest))
                 or any(
                     state[k] != latest[k]
                     for k in ("url", "epoch", "ok", "width", "height")
@@ -978,6 +993,11 @@ class Page:
                 raise Unsafe("应援期间页面变化，未跳转")
         if current.get("salute"):
             raise Unsafe("应援弹窗尚未处理，未跳转")
+        if not recovery and after_refusal is None:
+            if rewards.return_to_list(self, current, url):
+                return
+            if rewards.is_experience(current):
+                current = self.state()
         if current["ok"] and not (
             after_refusal is not None
             or current["done"]
@@ -988,3 +1008,23 @@ class Page:
         reply = self.tab.send("Page.navigate", {"url": url})
         if reply.get("errorText"):
             raise Unsafe("返回救援列表失败")
+
+    def press_result_link(self, state, destination):
+        point = rewards.result_link(state, destination)
+        if not point:
+            raise Unsafe("无法确认结算返回按钮，未点击")
+        self._dispatch(point, state)
+
+    def reload_result_list(self, state):
+        """Reload a list hash once when its previous result still covers the page."""
+        self._writable()
+        current = self.state()
+        if (
+            self.pending_entry or current["url"] not in (ASSIST, PENDING)
+            or not rewards.rendered_result(current) or current.get("dialog") or current.get("ok")
+            or not current.get("epoch") or current["epoch"] == self.reload_epoch
+            or any(state[key] != current[key] for key in ("url", "epoch"))
+        ):
+            raise Unsafe("无法确认结算残留画面，未刷新")
+        self.reload_epoch = current["epoch"]
+        self.tab.send("Page.reload", {"ignoreCache": False})

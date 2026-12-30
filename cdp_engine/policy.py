@@ -10,7 +10,6 @@ QUEST_RESULT_ROUTE = re.compile(r"result/(?:empty/)?([0-9]+)/?")
 _NO_LOOT = "there isn't any loot you can collect from this battle."
 RESULT_MARKERS = (
     "QUEST RESULT",
-    "獲得経験値",
     "獲得アイテム",
     "バトルに勝利",
     "未確認バトルへ",
@@ -72,14 +71,19 @@ def is_empty_quest_result(text, url):
 
 def is_result(text, url):
     fragment = urlsplit(url or "").fragment
+    text = text or ""
+    if fragment.startswith(("quest/supporter/", "quest/supporter_raid/")):
+        # Supporter summon descriptions can mention gained EXP or loot.
+        return False
     # The Japanese Salute prompt explains rewards *if* the remaining players
     # win. Its conditional sentence includes the usual victory marker.
-    if "バトルに勝利" in (text or ""):
+    if "バトルに勝利" in text:
         text = re.sub(r"バトルに勝利\s*することで", "", text)
     return (
         fragment.split("/", 1)[0] == "result_multi"
         or (fragment.startswith("result/") and is_empty_quest_result(text, url))
-        or any(marker in (text or "") for marker in RESULT_MARKERS)
+        or any(marker in text for marker in RESULT_MARKERS)
+        or any(line.strip() == "獲得経験値" for line in text.splitlines())
     )
 
 

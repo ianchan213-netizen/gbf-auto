@@ -6,7 +6,7 @@ import gbf_auto as legacy
 from raid_session import Stalled, is_finder
 from raid_vision import Unsafe
 
-from . import policy
+from . import policy, rewards
 from .page import ASSIST, TargetChanged, loading
 
 PBHL = "Wings of Terror (Impossible)"
@@ -170,7 +170,9 @@ def wait_list(page, pbhl):
     for _ in range(40):
         page.sleep(0.5)
         state = page.state("list")
-        if on_list(state, pbhl) and not state["ok"]:
+        if rewards.return_to_list(page, state, ASSIST):
+            continue
+        if on_list(state, pbhl) and not state["ok"] and not state.get("dialog"):
             return state
     raise Stalled("未能返回目标救援列表")
 

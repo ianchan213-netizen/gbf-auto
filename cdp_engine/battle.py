@@ -39,6 +39,7 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
     changed = 0
     state = initial
     attack_seen = 0
+    stale_entry_reads = 0
     refresh_rule = BattleRefresh()
     entry_checked = False
     for poll in range(1, 301):
@@ -64,6 +65,10 @@ def full_turn(page, emit, *, skip_cutin, initial=None):
             state = None
             continue
         if state.get("ok"):
+            if state.get("staleEntryOk") and stale_entry_reads < 6:
+                stale_entry_reads += 1
+                state = None
+                continue
             raise Unsafe("战斗出现未预期的确认窗口")
         if state["epoch"] == old_document:
             state = None

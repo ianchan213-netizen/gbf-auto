@@ -9,6 +9,7 @@ import unicodedata
 from raid_session import Stalled, ep_notice, is_finder
 from raid_vision import Unsafe
 
+from . import rewards
 from .battle import battle_page, salute_if_present
 from .entry import confirm_entry
 from .page import ASSIST, TargetChanged, loading, supporter
@@ -81,14 +82,21 @@ def recheck(state, boss, row):
 
 
 def wait_list(page):
+    modal_reads = 0
     for _ in range(60):
         state = page.state("dual")
+        if rewards.return_to_list(page, state, ASSIST):
+            continue
         if _finder(state):
             if state.get("slot") == -1:
                 raise Unsafe("Finder 面板选中标记不唯一")
             return state
         if state["url"] == ASSIST and (state.get("dialog") or state.get("ok")):
-            raise Unsafe("Finder 出现未识别的弹窗")
+            modal_reads += 1
+            if modal_reads >= 18:
+                raise Unsafe("Finder 出现未识别的弹窗")
+        else:
+            modal_reads = 0
         page.sleep(.12)
     raise Stalled("请先打开 Finder / 救援検索，确认第 4 和第 3 栏")
 

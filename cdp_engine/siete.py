@@ -113,6 +113,8 @@ class Siete:
                 confirmed = True
                 self.emit(f"{name} · 已确认当前编成，等待入场")
                 continue
+            if not confirmed and state.get("raidDeck"):
+                continue
             if supporter(state) and "サポーター" in text:
                 if not confirmed and state["ok"]:
                     if state.get("controlsBlocked") or state.get("okDialog") is not None or (

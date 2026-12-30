@@ -65,6 +65,23 @@
     okDialog: singleOK ? (popup.innerText || '').trim() : null,
     refresh: uniquePoint('.btn-search-refresh'),
   };
+  const resultRoots = all('.cnt-result').filter(visible);
+  if (resultRoots.length === 1) {
+    const root = resultRoots[0];
+    result.resultView = true;
+    result.resultLinks = {};
+    for (const [name, path] of [['pending', 'quest/assist/unclaimed'], ['finder', 'quest/assist']]) {
+      const links = all('.prt-button-area .location-href[data-location-href]', root)
+        .filter(el => visible(el) && el.getAttribute('data-location-href')?.replace(/^#/, '') === path);
+      if (links.length === 1) result.resultLinks[name] = center(links[0]);
+    }
+  }
+  if (/^#raid(?:_multi)?\/\d+\/?$/.test(location.hash) && ok.point && !result.dialog) {
+    const hit = document.elementFromPoint(...ok.point);
+    if (hit?.closest('.pop-deck.supporter_raid .prt-btn-deck .btn-usual-ok.se-quest-start')) {
+      result.staleEntryOk = true;
+    }
+  }
   if (/^#quest\/supporter(?:_raid)?\//.test(location.hash)) {
     const cancel = control('.btn-usual-cancel', 'Cancel', 'キャンセル');
     result.cancel = cancel.point;
@@ -75,10 +92,18 @@
       document.elementFromPoint(...cancel.point)?.closest(popupSelector) === popup;
     const partyText = ((pairedPopup ? popup.innerText : !result.dialog ? text : '') || '').normalize('NFKC');
     const japaneseParty = /アイテム情報|ドロップアイテム|おまかせ編成|自動選択/.test(partyText);
+    // The Japanese raid deck has sprite labels, so its buttons can have no text.
+    const start = ok.point && document.elementFromPoint(...ok.point)?.closest('.btn-usual-ok.se-quest-start');
+    const buttons = start?.closest('.pop-deck.supporter_raid > .prt-btn-deck');
+    const back = cancel.point && document.elementFromPoint(...cancel.point)?.closest('.btn-usual-cancel');
+    if (buttons && !result.dialog && location.hash.startsWith('#quest/supporter_raid/')) {
+      result.raidDeck = true;
+    }
     result.partyDialog = !!(pairedPopup &&
       /(?:EP|BP)\s*:?\s*\d+\s*(?:>>|→|»)/i.test(partyText) &&
       (japaneseParty || /Drop Items|Auto Select/i.test(partyText)));
-    if (japaneseParty && ok.point && cancel.point && !result.controlsBlocked) {
+    const confirmedDeck = result.raidDeck ? back?.parentElement === buttons : japaneseParty;
+    if (confirmedDeck && ok.point && cancel.point && !result.controlsBlocked) {
       const costs = [...partyText.matchAll(/\bBP\s*:?\s*(\d+)\s*(?:>>|→|»)\s*(\d+)/gi)];
       if (costs.length === 1) result.partyBp = costs[0].slice(1).map(Number);
     }

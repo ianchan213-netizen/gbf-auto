@@ -127,6 +127,32 @@ class DirectEntryTests(unittest.TestCase):
             ("mousePressed", 411, 701), ("mouseReleased", 411, 701),
         ])
 
+    def test_sprite_deck_waits_for_readable_bp_before_confirming(self):
+        first = compact(
+            text="サポーター\nBP: 2 → 0\nこのクエストではエリクシールは使用できません",
+            partyBp=[2, 0], raidDeck=True,
+        )
+        incomplete = first | {"text": "サポーター", "partyBp": None}
+        fresh = first | {"text": first["text"] + "\n召喚石一覧"}
+        self.p.tab.evaluate.side_effect = [incomplete, first, fresh, state()]
+        with patch("cdp_engine.siete.full_turn") as full:
+            self.assertTrue(siete.CurrentFinder(self.p, JP, Mock()).enter(
+                False, seofon=False, name="黒銀の翼HL"
+            ))
+        full.assert_called_once()
+        self.assertEqual(inputs(self.p.tab), [
+            ("mousePressed", 411, 701), ("mouseReleased", 411, 701),
+        ])
+
+    def test_support_summon_exp_bonus_is_not_a_battle_result(self):
+        self.p.tab.evaluate.return_value = compact(
+            raidDeck=True, partyBp=[2, 0],
+            text="サポーター\nアイテムドロップ率と獲得経験値が30%UP\nBP: 2 → 0",
+        )
+        party = self.p.state()
+        self.assertFalse(party["done"])
+        self.assertTrue(current_raid_ok(party))
+
     def test_japanese_entry_stops_when_raid_cost_or_foreground_changes(self):
         first = compact(
             text="サポーター\nBP: 2 → 0\nアイテム情報",
@@ -232,6 +258,14 @@ class MissedReadyTests(unittest.TestCase):
             with self.assertRaises(Unsafe):
                 self.run_frames([hud(), moved])
         self.p.press.assert_not_called()
+
+    def test_full_turn_waits_for_the_old_deck_ok_to_leave_the_battle_route(self):
+        before_hud = hud(turn=None, ok=[415, 758], staleEntryOk=True)
+        self.p.runtime = None
+        self.p.state.side_effect = [before_hud, hud(done=True)]
+        battle.full_turn(self.p, self.emit, skip_cutin=False, initial=before_hud)
+        self.p.press.assert_not_called()
+        self.p.reload.assert_not_called()
 
     def test_active_during_guard_never_clicks(self):
         page = stub_page()
