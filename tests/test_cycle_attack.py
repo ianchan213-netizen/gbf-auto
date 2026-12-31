@@ -18,6 +18,9 @@ RAID = BASE + "raid/876"
 RESULT = BASE + "result/876"
 ATTACK = dict(url=RAID, turn="1", attack=True, ready=False)
 POINT = dict(x=275, y=382)
+EXP = "EXP Gained\n2x↑ Rank Points +1529 (Bonus +1529)\n2x↑ EXP +2494 (Bonus +2494)\nOK"
+ITEMS = ("Event Items\nYou got 44000 honors!\nYou got 8 water tokens\nfor starting the battle!"
+         "\nYou got 15 water tokens for winning!\nYou got 8 water tokens for being MVP!\nOK")
 
 
 class DirectCycleTests(unittest.TestCase):
@@ -27,6 +30,7 @@ class DirectCycleTests(unittest.TestCase):
         self.text = "QUEST RESULTS"
         self.after_attack = dict(url=RESULT)
         self.actions = []
+        self.expected_reloads = 0
         self.on_wait = None
         self.next = False
         self.rt = gbf_runtime.Runtime(now=lambda: self.t)
@@ -80,7 +84,7 @@ class DirectCycleTests(unittest.TestCase):
 
     def tearDown(self):
         self.click_one_cycle_full.assert_not_called()
-        self.reload.assert_not_called()
+        self.assertEqual(self.reload.call_count, self.expected_reloads)
         self._open_one_cycle_result_once.assert_not_called()
 
     def test_two_automatic_results_reopen_same_target_and_obey_limit(self):
@@ -106,6 +110,78 @@ class DirectCycleTests(unittest.TestCase):
         self.assertGreaterEqual(self.t, 1)
         self.assertEqual(self.actions, ["OK", "ATTACK"])
 
+    def test_exp_then_delayed_event_items_then_restart_only_after_both_close(self):
+        self.text = "Rank 425(MAX)\nEMP 21318\nMaster lvl 30(MAX)"
+        clean = dict(url=BASE + "result_multi/876", epoch=37, resultView=True)
+        self.after_attack = dict(clean, dialog=True, ok=[304, 690], okDialog=EXP)
+        later = None
+        receipts = []
+
+        def click(x, y, **kwargs):
+            nonlocal later
+            if kwargs['label'] == 'ATTACK':
+                return self.click(x, y, **kwargs)
+            self.assertTrue(kwargs['guard'](x, y))
+            self.assertEqual(g.BATTLES_DONE, len(receipts) // 2)
+            receipts.append(self.state['okDialog'])
+            self.state = clean.copy()
+            if receipts[-1] == EXP:
+                later = self.t + .55
+            return True
+
+        def advance():
+            nonlocal later
+            if later and self.t >= later:
+                self.state = dict(clean, dialog=True, ok=[244, 735], okDialog=ITEMS)
+                later = None
+
+        self.on_wait = advance
+        with patch.object(g, "click_viewport", side_effect=click):
+            self.assertIn("單次流程完成", self.play(loop=True))
+        self.assertEqual(receipts, [EXP, ITEMS] * 2)
+        self.assertEqual(g.BATTLES_DONE, 2)
+
+    def test_event_alone_and_japanese_exp(self):
+        for text in (ITEMS, "獲得経験値\n+32126 (ボーナス +32126)\n+11683 (ボーナス +11683)",
+                     "EXP Gained\n+1,529 (Bonus +1,529)\n+2,494 (Bonus +2,494)"):
+            with self.subTest(text=text):
+                self.actions.clear()
+                self.after_attack = dict(url=RESULT, epoch=2, dialog=True, ok=[204, 401], okDialog=text)
+                self.assertIn("單次流程完成", self.play())
+                self.assertEqual(self.actions, ["OK", "ATTACK", "result OK"])
+
+    def test_persistent_event_does_not_count_or_double_click(self):
+        self.after_attack = dict(url=RESULT, epoch=9, dialog=True, ok=[20, 98], okDialog=ITEMS)
+        def stuck(x, y, **kwargs):
+            clicked = self.click(x, y, **kwargs)
+            self.state = self.after_attack.copy()
+            return clicked
+        with patch.object(g, "click_viewport", side_effect=stuck):
+            self.assertIn("中止", self.play(loop=True))
+        self.assertEqual(self.actions, ["OK", "ATTACK", "result OK"])
+        self.assertEqual(g.BATTLES_DONE, 0)
+
+    def test_no_unscoped_unknown_or_other_battle_receipts(self):
+        for change in (dict(url=RESULT + '1'), dict(ok=None), dict(okDialog=None),
+                       dict(okDialog='Event Items\nUse an item?\nOK'),
+                       dict(okDialog=EXP + '\nPurchase?\nOK'), dict(turn='1')):
+            with self.subTest(change=change):
+                self.actions.clear()
+                self.state = {"url": BASE + "mypage"}
+                self.after_attack = dict(url=RESULT, epoch=9, dialog=True, ok=[20, 98], okDialog=ITEMS) | change
+                self.assertIn("中止", self.play(loop=True))
+                self.assertEqual(self.actions, ["OK", "ATTACK"])
+                self.assertEqual(g.BATTLES_DONE, 0)
+
+    def test_result_hover_rechecks_button_document_and_contents(self):
+        popup = dict(url=RESULT, epoch=12, dialog=True, ok=[20, 98], okDialog=EXP)
+        for change in (dict(url=RESULT+'8'), dict(epoch=13), dict(okDialog=ITEMS),
+                       dict(ok=[24, 98]), dict(dialog=False)):
+            with self.subTest(change=change):
+                self.state = popup | change
+                self.assertFalse(g._click_cycle_receipt(popup))
+        self.assertEqual(self.actions, [])
+
     def test_processing_after_attack_clicks_only_that_ok_then_waits_for_result(self):
         self.after_attack = {"url": RAID, "dialog": True}
         with patch.object(g, "_processing_ok", return_value=POINT) as locate:
@@ -122,10 +198,118 @@ class DirectCycleTests(unittest.TestCase):
         self.assertEqual(self.actions, ["OK", "ATTACK"])
         self._open_raid_menu_and_click_retreat.assert_not_called()
 
-    def test_turn_two_stops_without_retirement_by_default(self):
-        self.after_attack = dict(ATTACK, turn="2")
-        self.assertIn("未撤退", self.play(loop=True))
+    def test_attack_until_result_repeats_each_turn_then_restarts_at_one(self):
+        turns = []
+        def click(x, y, **kwargs):
+            turn = int(self.state["turn"])
+            turns.append(turn)
+            self.after_attack = dict(ATTACK, turn=str(turn + 1)) if turn < 4 else {"url": RESULT}
+            return self.click(x, y, **kwargs)
+        with patch.object(g, "click_viewport", side_effect=click):
+            self.assertIn("ATTACK → 結算", self.play(loop=True))
+        self.assertEqual(turns, [1, 2, 3, 4] * 2)
+        self.assertEqual(self.actions, ["OK"] + ["ATTACK"] * 4 + ["OK"] + ["ATTACK"] * 4)
+        self.assertEqual(g.BATTLES_DONE, 2)
         self._open_raid_menu_and_click_retreat.assert_not_called()
+
+    def test_multi_raid_ignores_full_flags_and_empty_animation_labels(self):
+        multi = BASE + "raid_multi/1234567890"
+        def enter(target):
+            self.enter(target)
+            self.state.update(url=multi, ready=False, cutin=" ", full_active=False)
+            return True
+        self.after_attack = dict(ATTACK, url=multi, turn="2", ready=True, full_active=True)
+        def click(x, y, **kwargs):
+            if self.state["turn"] == "2":
+                self.after_attack = dict(url=BASE + "result_multi/1234567890", ready=True)
+            return self.click(x, y, **kwargs)
+        self.text = "RAID RESULTS"
+        with patch.object(g, "click_one_cycle_supporter_ok", side_effect=enter), \
+             patch.object(g, "click_viewport", side_effect=click):
+            self.assertIn("單次流程完成", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "ATTACK"])
+        self.assertEqual(g.BATTLES_DONE, 1)
+
+    def test_immediate_reload_after_each_attack_until_settlement(self):
+        self.expected_reloads = 3
+        self.state = dict(ATTACK, epoch=1)
+        self.after_attack = self.state
+        def reloaded(epoch, timeout):
+            self.assertEqual(self.actions, ["ATTACK"] * epoch)
+            self.assertEqual(self.reload.call_count, epoch)
+            self.state = (dict(ATTACK, turn=str(epoch+1), epoch=epoch+1)
+                          if epoch < 3 else dict(url=RESULT))
+            self.after_attack = self.state
+            return True
+        with patch.object(g, "wait_new_document", side_effect=reloaded):
+            self.assertIn("單次流程完成", g._direct_attack_round(RAID, "attack"))
+        self.assertEqual(self.actions, ["ATTACK"] * 3)
+
+    def test_reload_never_repeats_same_turn(self):
+        self.expected_reloads = 1
+        self.state = dict(ATTACK, epoch=1)
+        self.after_attack = self.state
+        with patch.object(g, "document_token", return_value=2):
+            self.assertIn("未重複攻擊", g._direct_attack_round(RAID, "attack"))
+        self.assertEqual(self.actions, ["ATTACK"])
+
+    def test_reload_timeout_stops_before_any_more_input(self):
+        self.expected_reloads = 1
+        self.state = dict(ATTACK, epoch=1)
+        self.after_attack = self.state
+        with patch.object(g, "document_token", return_value=1):
+            self.assertIn("重新整理逾時", g._direct_attack_round(RAID, "attack"))
+        self.assertEqual(self.actions, ["ATTACK"])
+
+    def test_no_refresh_over_victory_new_turn_dialog_or_retreat(self):
+        before = dict(ATTACK, epoch=45)
+        for change in (dict(url=RESULT), dict(url=RAID+'0'), dict(epoch=46), dict(dialog=True),
+                       dict(commandEnd=True), dict(turn="2"), dict(result=True), dict(salute=True),
+                       dict(battlePopup=True)):
+            with self.subTest(change=change):
+                self.state = before | change
+                self.assertTrue(g._after_direct_attack(before, 1, 'attack'))
+        self.state = before.copy()
+        self.assertTrue(g._after_direct_attack(before, 1, 'attack_retreat'))
+        self.state.update(verification_form=True)
+        with self.assertRaises(g.CaptchaDetected):
+            g._after_direct_attack(before, 1, 'attack')
+
+    def test_same_turn_or_late_old_turn_never_repeats_attack(self):
+        self.after_attack = dict(ATTACK, turn="2")
+        def wait():
+            if self.actions.count("ATTACK") == 2:
+                self.state.update(turn="1" if self.t < 1 else "2")
+        self.on_wait = wait
+        self.assertIn("未重複攻擊", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "ATTACK"])
+        self.assertEqual(g.BATTLES_DONE, 0)
+
+    def test_each_successful_attack_gets_its_own_wait_budget(self):
+        self.after_attack = ATTACK.copy()
+        def wait():
+            if self.t >= 6:
+                self.state = {"url": RESULT}
+            elif self.t >= 3:
+                self.state.update(turn="2")
+        self.on_wait = wait
+        self.assertIn("單次流程完成", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "ATTACK"])
+
+    def test_next_wins_over_a_stale_attack_and_no_turn_after_next(self):
+        self.after_attack = dict(ATTACK, turn="2", full_active=True)
+        self.next = True
+        self.assertIn("單次流程完成", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "battle Next"])
+
+    def test_changed_turn_during_second_hover_aborts_without_input(self):
+        self.after_attack = dict(ATTACK, turn="2")
+        def point(script):
+            if self.state.get("turn") == "2" and g._ATTACK_BUTTON in script:
+                self.state.update(turn="3")
+            return self.point(script)
+        with patch.object(g, "evaluate", side_effect=point):
+            self.assertIn("中止", self.play())
         self.assertEqual(self.actions, ["OK", "ATTACK"])
         self.assertEqual(g.BATTLES_DONE, 0)
 
@@ -139,7 +323,7 @@ class DirectCycleTests(unittest.TestCase):
         self.assertEqual(g.BATTLES_DONE, 1)
 
     def test_changed_battle_or_dialog_during_hover_never_sends_attack(self):
-        for change in (dict(url=RAID + "4"), dict(full_active=True), dict(dialog=True),
+        for change in (dict(url=RAID + "4"), dict(cutin="busy"), dict(dialog=True),
                        dict(turn="2"), dict(attack=False)):
             with self.subTest(change=change):
                 self.actions.clear()
@@ -192,11 +376,73 @@ class DirectCycleTests(unittest.TestCase):
         self.assertGreater(self.t, 0)
         self.assertEqual(self.actions, ["OK", "ATTACK"])
 
-    def test_active_full_prevents_direct_input(self):
+    def test_attack_result_ignores_active_full_even_during_hover(self):
+        self.state = dict(ATTACK, full_active=True, ready=True)
+        self.assertIn("單次流程完成", g._direct_attack_round(RAID, "attack"))
+        self.assertEqual(self.actions, ["ATTACK"])
+
+    def test_active_full_still_prevents_attack_retreat(self):
         self.state = dict(ATTACK, full_active=True)
-        self.assertIsNone(g._wait_one_cycle_battle(2, direct=True))
-        self.assertIn("中止", g._direct_attack_round(RAID, "attack"))
+        self.assertIsNone(g._wait_one_cycle_battle(2, method="attack_retreat"))
+        self.assertIn("中止", g._direct_attack_round(RAID, "attack_retreat"))
         self.assertFalse(self.actions)
+
+    def test_later_turn_waits_for_hit_target_and_does_not_use_animation_text(self):
+        self.after_attack = dict(ATTACK, turn="2", cutin="animating")
+        def wait():
+            if self.t >= 1:
+                self.state.update(cutin=" ")
+        self.on_wait = wait
+        def point(script):
+            if self.state.get("turn") == "2" and g._ATTACK_BUTTON in script:
+                self.assertGreaterEqual(self.t, 1)
+                if self.t < 2:
+                    return None
+                self.after_attack = {"url": RESULT}
+            return self.point(script)
+        with patch.object(g, "evaluate", side_effect=point):
+            self.assertIn("單次流程完成", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "ATTACK"])
+        self.assertGreaterEqual(self.t, 2)
+
+    def test_later_turn_never_attacks_a_different_battle(self):
+        self.after_attack = dict(ATTACK, url=RAID + "0", turn="2")
+        self.assertIn("中止", self.play(loop=True))
+        self.assertEqual(self.actions, ["OK", "ATTACK"])
+        self.assertEqual(self.rt.stats_get("battles_done"), 0)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for DOM check")
+    def test_probe_multi_without_full_ignores_empty_or_hidden_animation(self):
+        with patch.object(g, "SKIP_CUTIN", True):
+            script = g._probe_js()
+        harness = """
+        const assert = require('node:assert/strict');
+        const location = {hash:'#raid_multi/1234567890'};
+        const el = textContent => ({
+          nodeType:1, textContent, getAttribute:()=>null, hasAttribute:()=>false,
+          getBoundingClientRect:()=>({left:320,top:400,width:180,height:60})
+        });
+        const attack = el('ATTACK'), name = el(''), box = el(' ');
+        const getComputedStyle = el => ({display:el.display || 'block',opacity:'1'});
+        const nodes = {'.btn-attack-start':attack,'.txt-cutin-party':name,'.prt-cutin':box};
+        const document = {
+          URL:'https://game.granbluefantasy.jp/'+location.hash,
+          querySelector:sel=>nodes[sel] || null,
+          querySelectorAll:sel=>sel==='#js-turn-num-count > div' ? [{className:'num-info1'}] : []
+        };
+        const probe = () => SCRIPT;
+        const first = probe();
+        assert.equal(first.turn, '1');
+        assert.equal(first.attack, true);
+        assert.equal(first.ready, false);
+        assert.equal(first.dialog, false);
+        assert.equal(first.cutin, '');
+        name.textContent='old move'; name.display='none';
+        assert.equal(probe().cutin, '');
+        name.display='block';
+        assert.equal(probe().cutin, 'old move');
+        """.replace("SCRIPT", script)
+        subprocess.run(["node", "-e", harness], check=True, timeout=10)
 
     def test_stop_during_result_wait(self):
         self.after_attack = ATTACK.copy()
@@ -260,3 +506,6 @@ class SavedMethods(unittest.TestCase):
             self.assertIn("英日文", protections["回合處理中"])
             self.assertNotIn("全局戰鬥刷新", protections)
             self.assertEqual("撤退逾時" in protections, method == "attack_retreat")
+            if method == "attack":
+                self.assertIn("每回合", protections["直接攻擊"])
+                self.assertIn("每回合", desk_presets.METHOD_HINTS[method])
