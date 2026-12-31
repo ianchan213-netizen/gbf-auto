@@ -26,6 +26,28 @@ const context = {
   getComputedStyle:e=>({display:'block',visibility:'visible',opacity:e.hidden?'0':'1',pointerEvents:e.noPointer?'none':'auto'})
 };
 const probe = vm.runInNewContext('('+source+')', context);
+const goldDrops = vm.runInNewContext('('+assets('drops.js')+')', context);
+const goldRow = (key, from) => ({
+  getAttribute: name => ({'data-key':key,'data-from':from})[name],
+  querySelector: selector => selector.includes('.txt-count') ? {textContent:'x2'} : null,
+});
+const goldRoot = {querySelectorAll: () => [goldRow('17_20004'), goldRow('10_20004', 'contents')]};
+location.hash = '#result_multi/detail/47703141639/2/1/0';
+assert.equal(goldDrops(goldRoot, () => true).quantity, 2);
+location.hash = '#result_multi/47703141639';
+assert.equal(goldDrops(goldRoot, () => true).quantity, 0);
+const englishLoot = (name, key) => ({
+  getAttribute: attr => ({'data-item-name':name, 'data-key':key, 'data-from':'contents'})[attr],
+  querySelector: () => null,
+});
+const englishRoot = {querySelectorAll: () => [
+  englishLoot('Gold Brick', '17_20004'),
+  englishLoot('Gold Brick', undefined),
+  englishLoot('Gold Nugget', undefined),
+  englishLoot('Gold Brick', '10_20004'),
+]};
+assert.equal(goldDrops(englishRoot, () => true).quantity, 2);
+location.hash = '#quest/assist';
 const canHit = vm.runInNewContext('(() => {'+checks+';return __interactable;})()', context);
 function element(x,y, text) {
   const el = {

@@ -24,6 +24,7 @@ from PIL import Image
 
 from cdp_engine import (
     browser,
+    drops,
     notice,
     water,
 )
@@ -628,8 +629,10 @@ class Desk(ConsoleViews):
         summary.columnconfigure(2, weight=1)
         recent.grid_configure(columnspan=3)
         self.gold_drop_label = tk.StringVar(
-            value=f"掉落紀錄 · ヒヒイロカネ ×{self.runtime.gold_total():,}"
+            value=f"掉落紀錄 · Gold Brick ×{self.runtime.gold_total():,}"
         )
+        self.gold_observer = None
+        self.gold_seen = {}
         ttk.Button(
             summary, textvariable=self.gold_drop_label, style="Quiet.TButton",
             command=self.show_gold_drops,
@@ -655,6 +658,7 @@ class Desk(ConsoleViews):
         self.tabs.pack(fill="both", expand=True, padx=4, pady=(5, 0))
         localize_widgets(root)
         root.after(100, self.tick)
+        root.after(3500, self.observe_gold_drops)
 
     def toggle_theme(self):
         from tkinter import ttk
@@ -1239,6 +1243,16 @@ class Desk(ConsoleViews):
             self.safe_stop(source="time_limit")
             self.append("已達運行時間上限，等待本輪結束後休息")
 
+    def observe_gold_drops(self):
+        if not self.thread and not self.runtime.running and (
+            self.gold_observer is None or not self.gold_observer.is_alive()
+        ):
+            self.gold_observer = threading.Thread(
+                target=drops.observe_open_result, args=(self.runtime, self.gold_seen), daemon=True
+            )
+            self.gold_observer.start()
+        self.root.after(3500, self.observe_gold_drops)
+
     def show_gold_drops(self):
         from tkinter import messagebox
 
@@ -1247,7 +1261,7 @@ class Desk(ConsoleViews):
         except (OSError, sqlite3.Error):
             messagebox.showerror("掉落紀錄", "暫時無法讀取本機掉落紀錄。", parent=self.root)
             return
-        lines = [f"ヒヒイロカネ累計 {total:,} 個"]
+        lines = [f"Gold Brick（ヒヒイロカネ）累計 {total:,} 個"]
         if drops:
             lines.extend(("", "最近 30 筆"))
             lines.extend(
@@ -1353,7 +1367,7 @@ class Desk(ConsoleViews):
         if self.simulate_btn.instate(["disabled"]) == can_simulate:
             self.simulate_btn.state(["!disabled" if can_simulate else "disabled"])
         self.update_summary()
-        gold_label = f"掉落紀錄 · ヒヒイロカネ ×{self.runtime.gold_total():,}"
+        gold_label = f"掉落紀錄 · Gold Brick ×{self.runtime.gold_total():,}"
         if self.gold_drop_label.get() != gold_label:
             self.gold_drop_label.set(gold_label)
         self.root.after(100, self.tick)
