@@ -122,10 +122,73 @@ class DirectCycleTests(unittest.TestCase):
         self.assertEqual(self.actions, ["OK", "ATTACK"])
         self._open_raid_menu_and_click_retreat.assert_not_called()
 
-    def test_turn_two_stops_without_retirement_by_default(self):
-        self.after_attack = dict(ATTACK, turn="2")
-        self.assertIn("未撤退", self.play(loop=True))
+    def test_attack_until_result_repeats_each_turn_then_restarts_at_one(self):
+        turns = []
+        def click(x, y, **kwargs):
+            turn = int(self.state["turn"])
+            turns.append(turn)
+            self.after_attack = dict(ATTACK, turn=str(turn + 1)) if turn < 4 else {"url": RESULT}
+            return self.click(x, y, **kwargs)
+        with patch.object(g, "click_viewport", side_effect=click):
+            self.assertIn("ATTACK → 結算", self.play(loop=True))
+        self.assertEqual(turns, [1, 2, 3, 4] * 2)
+        self.assertEqual(self.actions, ["OK"] + ["ATTACK"] * 4 + ["OK"] + ["ATTACK"] * 4)
+        self.assertEqual(g.BATTLES_DONE, 2)
         self._open_raid_menu_and_click_retreat.assert_not_called()
+
+    def test_multi_raid_ignores_full_flags_and_empty_animation_labels(self):
+        multi = BASE + "raid_multi/1234567890"
+        def enter(target):
+            self.enter(target)
+            self.state.update(url=multi, ready=False, cutin=" ", full_active=False)
+            return True
+        self.after_attack = dict(ATTACK, url=multi, turn="2", ready=True, full_active=True)
+        def click(x, y, **kwargs):
+            if self.state["turn"] == "2":
+                self.after_attack = dict(url=BASE + "result_multi/1234567890", ready=True)
+            return self.click(x, y, **kwargs)
+        self.text = "RAID RESULTS"
+        with patch.object(g, "click_one_cycle_supporter_ok", side_effect=enter), \
+             patch.object(g, "click_viewport", side_effect=click):
+            self.assertIn("單次流程完成", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "ATTACK"])
+        self.assertEqual(g.BATTLES_DONE, 1)
+
+    def test_same_turn_or_late_old_turn_never_repeats_attack(self):
+        self.after_attack = dict(ATTACK, turn="2")
+        def wait():
+            if self.actions.count("ATTACK") == 2:
+                self.state.update(turn="1" if self.t < 1 else "2")
+        self.on_wait = wait
+        self.assertIn("未重複攻擊", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "ATTACK"])
+        self.assertEqual(g.BATTLES_DONE, 0)
+
+    def test_each_successful_attack_gets_its_own_wait_budget(self):
+        self.after_attack = ATTACK.copy()
+        def wait():
+            if self.t >= 6:
+                self.state = {"url": RESULT}
+            elif self.t >= 3:
+                self.state.update(turn="2")
+        self.on_wait = wait
+        self.assertIn("單次流程完成", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "ATTACK"])
+
+    def test_next_wins_over_a_stale_attack_and_no_turn_after_next(self):
+        self.after_attack = dict(ATTACK, turn="2", full_active=True)
+        self.next = True
+        self.assertIn("單次流程完成", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "battle Next"])
+
+    def test_changed_turn_during_second_hover_aborts_without_input(self):
+        self.after_attack = dict(ATTACK, turn="2")
+        def point(script):
+            if self.state.get("turn") == "2" and g._ATTACK_BUTTON in script:
+                self.state.update(turn="3")
+            return self.point(script)
+        with patch.object(g, "evaluate", side_effect=point):
+            self.assertIn("中止", self.play())
         self.assertEqual(self.actions, ["OK", "ATTACK"])
         self.assertEqual(g.BATTLES_DONE, 0)
 
@@ -139,7 +202,7 @@ class DirectCycleTests(unittest.TestCase):
         self.assertEqual(g.BATTLES_DONE, 1)
 
     def test_changed_battle_or_dialog_during_hover_never_sends_attack(self):
-        for change in (dict(url=RAID + "4"), dict(full_active=True), dict(dialog=True),
+        for change in (dict(url=RAID + "4"), dict(cutin="busy"), dict(dialog=True),
                        dict(turn="2"), dict(attack=False)):
             with self.subTest(change=change):
                 self.actions.clear()
@@ -192,11 +255,73 @@ class DirectCycleTests(unittest.TestCase):
         self.assertGreater(self.t, 0)
         self.assertEqual(self.actions, ["OK", "ATTACK"])
 
-    def test_active_full_prevents_direct_input(self):
+    def test_attack_result_ignores_active_full_even_during_hover(self):
+        self.state = dict(ATTACK, full_active=True, ready=True)
+        self.assertIn("單次流程完成", g._direct_attack_round(RAID, "attack"))
+        self.assertEqual(self.actions, ["ATTACK"])
+
+    def test_active_full_still_prevents_attack_retreat(self):
         self.state = dict(ATTACK, full_active=True)
-        self.assertIsNone(g._wait_one_cycle_battle(2, direct=True))
-        self.assertIn("中止", g._direct_attack_round(RAID, "attack"))
+        self.assertIsNone(g._wait_one_cycle_battle(2, method="attack_retreat"))
+        self.assertIn("中止", g._direct_attack_round(RAID, "attack_retreat"))
         self.assertFalse(self.actions)
+
+    def test_later_turn_waits_for_hit_target_and_does_not_use_animation_text(self):
+        self.after_attack = dict(ATTACK, turn="2", cutin="animating")
+        def wait():
+            if self.t >= 1:
+                self.state.update(cutin=" ")
+        self.on_wait = wait
+        def point(script):
+            if self.state.get("turn") == "2" and g._ATTACK_BUTTON in script:
+                self.assertGreaterEqual(self.t, 1)
+                if self.t < 2:
+                    return None
+                self.after_attack = {"url": RESULT}
+            return self.point(script)
+        with patch.object(g, "evaluate", side_effect=point):
+            self.assertIn("單次流程完成", self.play())
+        self.assertEqual(self.actions, ["OK", "ATTACK", "ATTACK"])
+        self.assertGreaterEqual(self.t, 2)
+
+    def test_later_turn_never_attacks_a_different_battle(self):
+        self.after_attack = dict(ATTACK, url=RAID + "0", turn="2")
+        self.assertIn("中止", self.play(loop=True))
+        self.assertEqual(self.actions, ["OK", "ATTACK"])
+        self.assertEqual(self.rt.stats_get("battles_done"), 0)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for DOM check")
+    def test_probe_multi_without_full_ignores_empty_or_hidden_animation(self):
+        with patch.object(g, "SKIP_CUTIN", True):
+            script = g._probe_js()
+        harness = """
+        const assert = require('node:assert/strict');
+        const location = {hash:'#raid_multi/1234567890'};
+        const el = textContent => ({
+          nodeType:1, textContent, getAttribute:()=>null, hasAttribute:()=>false,
+          getBoundingClientRect:()=>({left:320,top:400,width:180,height:60})
+        });
+        const attack = el('ATTACK'), name = el(''), box = el(' ');
+        const getComputedStyle = el => ({display:el.display || 'block',opacity:'1'});
+        const nodes = {'.btn-attack-start':attack,'.txt-cutin-party':name,'.prt-cutin':box};
+        const document = {
+          URL:'https://game.granbluefantasy.jp/'+location.hash,
+          querySelector:sel=>nodes[sel] || null,
+          querySelectorAll:sel=>sel==='#js-turn-num-count > div' ? [{className:'num-info1'}] : []
+        };
+        const probe = () => SCRIPT;
+        const first = probe();
+        assert.equal(first.turn, '1');
+        assert.equal(first.attack, true);
+        assert.equal(first.ready, false);
+        assert.equal(first.dialog, false);
+        assert.equal(first.cutin, '');
+        name.textContent='old move'; name.display='none';
+        assert.equal(probe().cutin, '');
+        name.display='block';
+        assert.equal(probe().cutin, 'old move');
+        """.replace("SCRIPT", script)
+        subprocess.run(["node", "-e", harness], check=True, timeout=10)
 
     def test_stop_during_result_wait(self):
         self.after_attack = ATTACK.copy()
@@ -260,3 +385,6 @@ class SavedMethods(unittest.TestCase):
             self.assertIn("英日文", protections["回合處理中"])
             self.assertNotIn("全局戰鬥刷新", protections)
             self.assertEqual("撤退逾時" in protections, method == "attack_retreat")
+            if method == "attack":
+                self.assertIn("每回合", protections["直接攻擊"])
+                self.assertIn("每回合", desk_presets.METHOD_HINTS[method])

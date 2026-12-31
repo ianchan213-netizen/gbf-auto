@@ -103,9 +103,12 @@ def protection_rules(kind, options, *, backend, minutes, preset=None, cfg=None):
                          ("應援優先", "看到 Salute 或「応援する」按一次，確認彈窗關閉就回 Finder")])
         elif method == "full":
             rows.append(("全局戰鬥刷新", "進本後 30% 機率刷新 1 次；TURN 1 FULL 後隨機 10–15 秒刷新 1 次"))
+        elif method == "attack":
+            rows.append(("直接攻擊", "每回合按一次 ATTACK，不檢查或切換 FULL"))
+            rows.append(("未擊倒時", "確認新回合後繼續攻擊，直到本場結算"))
         else:
             rows.append(("直接攻擊", "TURN 1 按一次 ATTACK，不開 FULL，不重按"))
-            rows.append(("未擊倒時", "停在 TURN 2 提醒" if method == "attack" else "確認 TURN 2 後撤退"))
+            rows.append(("未擊倒時", "確認 TURN 2 後撤退"))
         if not rotating:
             rows.append(("靜止刷新", f"{IDLE_MIN_SECONDS}–{IDLE_MAX_SECONDS} 秒 · 畫面變化後重新計時"))
         if kind == "preset":
