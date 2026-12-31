@@ -82,7 +82,7 @@ def save(data):
 MODES = {trad(k): v for k, v in {"救援循环": "presets", "执行一轮": "once", "循环执行": "loop"}.items()}
 METHOD_HINTS = {
     "full": "開啟 FULL AUTO，進入 TURN 2 後撤退。請自行選擇助戰召喚石。",
-    "attack": "每回合按一次 ATTACK，直到本場結算。不檢查或切換 FULL，也不撤退。",
+    "attack": "每回合按一次 ATTACK 後立即重新整理。結算時確認經驗值與活動獎勵的 OK。不檢查或切換 FULL，也不撤退。",
     "attack_retreat": "只按一次 ATTACK。進入 TURN 2 後撤退，已打完則直接結算。",
 }
 

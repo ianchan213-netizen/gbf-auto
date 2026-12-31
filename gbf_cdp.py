@@ -41,7 +41,7 @@ from PIL import Image
 import cdp
 import gbf_config
 from battle_refresh import BattleRefresh
-from cdp_engine import policy, salute
+from cdp_engine import policy, rewards, salute
 from cdp_engine.idle import IdleWatch, IDLE_MAX_SECONDS, fingerprint
 from cdp_engine.targets import INTERACTABLE_JS
 from cdp_engine.verification import (CHALLENGE_MARK_SELS, FORM_JS, challenge_signals,
@@ -624,6 +624,33 @@ PROBE_JS = """
   const url = String(document.URL);
   const onQuestResult = url.includes('#result/') || url.includes('#result_multi/');
   const support = __salute();
+  const popupSelector = '.pop-show,.pop-usual,.prt-popup,[role="dialog"]';
+  const okButtons = [...document.querySelectorAll(__OK_SEL__)];
+  let ok = null, okDialog = null, resultView = false;
+  if (onQuestResult) {
+    const roots = [...document.querySelectorAll('.cnt-result')].filter(__displayed);
+    const content = roots.length === 1 ? (roots[0].innerText || '').trim() : '';
+    resultView = !!content && !/^loading[. …]*$/i.test(content);
+    const controls = 'button,a,[role="button"],[class*="btn-"],[data-button-name],[data-buton-name]';
+    const buttons = okButtons.some(__displayed) ? okButtons :
+      [...document.querySelectorAll(controls)].filter(el =>
+        [el.innerText, el.getAttribute('data-button-name'), el.getAttribute('data-buton-name')]
+          .some(v => (v || '').trim().toUpperCase() === 'OK'));
+    const hits = buttons.filter(el => /^(?:OK)?$/i.test((el.innerText || '').trim()) &&
+      !el.closest('.disabled,.disable,.btn-disabled,.is-disabled,.btn-usual-cancel'))
+      .map(__hitPoint).filter(Boolean);
+    if (hits.length === 1) {
+      ok = hits[0];
+      const hit = document.elementFromPoint(...ok);
+      const popup = hit?.closest(popupSelector);
+      // Only use the clicked button's own dialog, never reward text behind a popup.
+      if (popup && __displayed(popup) &&
+          ![...popup.querySelectorAll(controls)].some(el =>
+            __displayed(el) && !el.contains(hit) && !hit.contains(el) && __hitPoint(el))) {
+        okDialog = (popup.innerText || '').trim();
+      }
+    }
+  }
   return {
     turn: onQuestResult && !vis(document.querySelector('#js-turn-num-count')) ? null : digits || null,
     ready: vis(document.querySelector(__AUTO_SEL__)),
@@ -633,8 +660,11 @@ PROBE_JS = """
     attack: vis(document.querySelector('.btn-attack-start')),
     epoch: performance.timeOrigin,
     salute: support,
-    dialog: !!support || [...document.querySelectorAll(__OK_SEL__)].some(vis) ||
-      (onQuestResult && [...document.querySelectorAll('.pop-show,.pop-usual,[role="dialog"]')].some(vis)),
+    commandEnd: !onQuestResult && [...document.querySelectorAll('.prt-command-end .btn-result')].some(__displayed),
+    battlePopup: !onQuestResult && [...document.querySelectorAll('.pop-show,[role="dialog"]')].some(__displayed),
+    ok, okDialog, resultView,
+    dialog: !!support || !!ok || okButtons.some(onQuestResult ? __displayed : vis) ||
+      (onQuestResult && [...document.querySelectorAll(popupSelector)].some(__displayed)),
     result: url.includes('#result_multi/') || url.includes('#result/empty/'),
     url: url,
     // 與 Page.getLayoutMetrics 的 cssLayoutViewport 同義（不含 scrollbar），
@@ -3253,10 +3283,10 @@ def _confirmed_cycle_result(st, method='full'):
         raise NeedsLogin('結算頁需重新登入')
     # Some reward screens draw the title as an image. A bare #result/ID
     # is also used while loading, so require actual result content.
-    rewards = re.search(
+    heading = re.search(
         r'(?im)^\s*(?:(?:Quest|Raid|Battle) Results?|EXP Gained|Gained EXP|EXP Earned|Loot Collected|'
         r'獲得経験値|獲得アイテム|獲得EXP|獲得RP)\s*(?:$|[:：\d])', text)
-    confirmed = (rewards or policy.is_empty_quest_result(text, url)
+    confirmed = (heading or st.get('resultView') or policy.is_empty_quest_result(text, url)
                  or any(marker in text for marker in policy.RESULT_MARKERS))
     return result if confirmed and page_url() == url else None
 
@@ -3270,7 +3300,7 @@ def _rest_result_id(method):
 def _direct_attack_available(st, url, method, turn):
     return (st.get('url') == url and turn_number(st) == turn and st.get('attack')
             and (method == 'attack' or not st.get('full_active'))
-            and not any(st.get(k) for k in ('dialog', 'result', 'salute'))
+            and not any(st.get(k) for k in ('dialog', 'result', 'salute', 'commandEnd'))
             and not (st.get('cutin') or '').strip())
 
 
@@ -3310,6 +3340,78 @@ def _direct_button(url, selector, method, *, turn=None):
                           label='ATTACK' if attack else 'battle Next', guard=unchanged)
 
 
+def _after_direct_attack(st, turn, method):
+    """Reload only the document we just attacked in, once per new turn."""
+    RT.stats(turn=str(turn))
+    log(f'單次流程：TURN {turn} 已按 ATTACK，等待本場結算或下一回合')
+    epoch = st.get('epoch')
+    if method != 'attack' or epoch is None:
+        return True
+    check_stop()
+    read_text()  # Also stop on a text-only verification prompt.
+    fresh = _battle_state_raw()
+    check_challenge(fresh)
+    if (fresh.get('url') != st['url'] or fresh.get('epoch') != epoch
+            or turn_number(fresh) != turn
+            or any(fresh.get(k) for k in ('dialog', 'result', 'salute', 'commandEnd', 'battlePopup'))):
+        return True
+    check_stop()
+    reload(f'單次流程：TURN {turn} 攻擊後立即重新整理')
+    return wait_new_document(epoch, 20.0)
+
+
+def _click_cycle_receipt(st):
+    """Never acknowledge a replacement popup, even if it has an OK at the same point."""
+    def unchanged(x, y):
+        fresh = _battle_state_raw()
+        check_challenge(fresh)
+        return (fresh.get('dialog') and fresh.get('ok') == [x, y]
+                and not (fresh.get('attack') or fresh.get('turn'))
+                and all(st.get(k) == fresh.get(k) for k in ('url', 'epoch', 'okDialog')))
+
+    return click_viewport(*st['ok'], jit=0, label='result OK', guard=unchanged)
+
+
+def _finish_attack_result(st, raid_id, method):
+    """Wait through consecutive receipts, including the gap between their animations."""
+    seen = set()
+    deadline = time.monotonic() + CFG['battle_turn_wait']
+    clean_since = dialog_since = None
+    while True:
+        check_stop()
+        check_challenge(st)
+        now = time.monotonic()
+        url = st.get('url') or ''
+        if url and _cycle_result_route(url) != raid_id:
+            return '單次流程中止：結算編號與本場不符'
+        if url and st.get('dialog'):
+            clean_since = None
+            if dialog_since is None:
+                dialog_since = now
+            key = rewards.receipt_key(st)
+            if (key and key not in seen and len(seen) < 4 and st.get('ok')
+                    and st.get('epoch') is not None and not (st.get('attack') or st.get('turn'))
+                    and _click_cycle_receipt(st)):
+                seen.add(key)
+                dialog_since = now
+                log('單次流程：已按結算獎勵 OK ·', ' '.join(key.split())[:32])
+            elif now - dialog_since >= 8:
+                return '單次流程中止：結算彈窗未關閉或無法辨識，未重複點擊'
+        elif url and _confirmed_cycle_result(st, method) == raid_id:
+            dialog_since = None
+            if clean_since is None:
+                clean_since = now
+            elif now - clean_since >= 1.0:
+                log('單次流程：已確認本場 ATTACK 結算', url)
+                return '單次流程完成：進場 → ATTACK → 結算'
+        else:
+            clean_since = None
+        if now >= deadline:
+            return '單次流程中止：未確認本場結算完成，未進入下一輪'
+        sleep_i(.2)
+        st = _battle_state_raw()
+
+
 def _direct_attack_round(url, method):
     """Attack once per new turn, or attack once then retreat for attack_retreat."""
     raid = ONE_CYCLE_RAID_RE.fullmatch(urlsplit(url).fragment)
@@ -3330,26 +3432,20 @@ def _direct_attack_round(url, method):
         sleep_i(.2)
 
     last_attack_turn = 1
-    RT.stats(turn='1')
-    log('單次流程：TURN 1 已按 ATTACK，等待本場結算或下一回合')
+    if not _after_direct_attack(st, last_attack_turn, method):
+        return '單次流程中止：攻擊後重新整理逾時，未重複攻擊'
     deadline = time.monotonic() + CFG['battle_turn_wait']
     dialogs = _CycleDialogWait()
-    next_sent = saw_result = False
+    next_sent = False
     turn2_since = None
     while time.monotonic() < deadline:
         check_stop()
         st = _battle_state_raw()
         check_challenge(st)
         current = st.get('url') or ''
-        result = _cycle_result_route(current)
-        if result:
-            if result != raid[1]:
-                return '單次流程中止：結算編號與本場不符'
-            saw_result = True
-            if _confirmed_cycle_result(st, method) == raid[1]:
-                log('單次流程：已確認本場 ATTACK 結算', current)
-                return '單次流程完成：進場 → ATTACK → 結算'
-        elif current and (current != url or saw_result):
+        if _cycle_result_route(current):
+            return _finish_attack_result(st, raid[1], method)
+        elif current and current != url:
             return '單次流程中止：ATTACK 後已離開原戰鬥，未進入下一輪'
         elif current and not next_sent and st.get('dialog'):
             turn2_since = None
@@ -3375,8 +3471,8 @@ def _direct_attack_round(url, method):
                         return f'單次流程中止：TURN {turn} 點擊前畫面變化，未送出 ATTACK'
                     if sent:
                         last_attack_turn = turn
-                        RT.stats(turn=str(turn))
-                        log(f'單次流程：TURN {turn} 已按 ATTACK，等待本場結算或下一回合')
+                        if not _after_direct_attack(st, turn, method):
+                            return '單次流程中止：攻擊後重新整理逾時，未重複攻擊'
                         deadline = time.monotonic() + CFG['battle_turn_wait']
                         dialogs = _CycleDialogWait()
             elif (_direct_attack_available(st, url, method, 2)
@@ -3517,7 +3613,8 @@ def run_one_cycle(url=None, loop=False, *, cycle_clock=None, auto_resume=False, 
             if MAX_BATTLES and rounds >= MAX_BATTLES:
                 log('迴圈執行已達場數上限 %d，停在結算頁' % MAX_BATTLES)
                 return result
-            sleep_i(rnd(0.5, 0.9))  # Give the result view time to finish rendering.
+            if method != 'attack':  # Direct results already waited for the last reward popup.
+                sleep_i(rnd(0.5, 0.9))
             continue
         if method == 'full' and rounds > 0 and result in entry_failures and not stop_requested():
             if retried_entry:

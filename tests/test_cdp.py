@@ -362,10 +362,11 @@ class FakeTab(object):
             return self.url
         if 'document.title' in expression:
             return self.title
+        # The battle probe now also reads innerText inside a result dialog.
+        if 'num-info' in expression:
+            return self.battle
         if 'innerText' in expression:
             return self.texts.pop(0) if self.texts else ''
-        if 'num-info' in expression:                     # BATTLE_JS
-            return self.battle
         if 'btn-multi-raid' in expression:               # CARDS_JS / card point
             return self.cards
         if 'data-buton-name' in expression or 'querySelector(__SEL__' in expression:

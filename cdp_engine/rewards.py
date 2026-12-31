@@ -1,4 +1,4 @@
-"""Recognize the experience summary that can outlive its result route."""
+"""Recognize single-action reward summaries shown after a battle."""
 
 import re
 import unicodedata
@@ -17,6 +17,19 @@ EXPERIENCE = re.compile(
     rf"(?P<experience>獲得経験値\s+(?:Rankポイント\s*)?{GAIN}{BONUS}"
     rf"\s+(?:EXP\s*)?{GAIN}{BONUS})"
     rf"(?:\s+{AWARD})*(?:\s+OK)?"
+)
+# The 2x tags and Rank Points / EXP labels can be background images.
+# Require both gains and the heading even when those labels are absent.
+MULTIPLIER = r"(?:(?:\d+[x×]|[x×]\d+)\s*↑?\s*)?"
+EN_GAIN = rf"{GAIN}(?:\s*\(\s*Bonus\s*{GAIN}\s*\))?"
+EN_EXPERIENCE = re.compile(
+    rf"EXP Gained\s*{MULTIPLIER}(?:Rank Points?\s*)?{EN_GAIN}"
+    rf"\s*{MULTIPLIER}(?:EXP\s*)?{EN_GAIN}(?:\s*OK)?", re.I
+)
+EVENT_ITEMS = re.compile(
+    rf"Event Items(?:\s*(?:HONOR\s*)?You got\s+{NUMBER}\s+"
+    r"(?:honors?|(?:[a-z]+ )?tokens?(?: for (?:starting the battle|winning|being MVP))?)!)+"
+    r"(?:\s*OK)?", re.I
 )
 SNAKE_REWARD = re.compile(
     r"アイテムゲット\s+(?:.*?\s+)?"
@@ -39,6 +52,8 @@ def receipt_key(state):
     match = EXPERIENCE.fullmatch(text)
     if match:
         return match["experience"]
+    if EN_EXPERIENCE.fullmatch(text) or EVENT_ITEMS.fullmatch(text):
+        return text
     if SNAKE_REWARD.fullmatch(text):
         return "ツチノコの抜け殻"
     return None
