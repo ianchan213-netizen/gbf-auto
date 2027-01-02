@@ -129,7 +129,6 @@ class CurrentPanelTests(unittest.TestCase):
         page.press.assert_called_once_with(first, "refresh")
 
     def test_first_mode_skips_full_bad_keys_and_selects_first_without_hp_filter(self):
-        page = Mock()
         first = screen()
         card = first["cards"][0]
         chosen = card | dict(i=2, key="low", count=5, hp=8)
@@ -141,14 +140,21 @@ class CurrentPanelTests(unittest.TestCase):
                 card | dict(i=3, key="higher"),
             ]
         )
-        page.state.side_effect = [first, after, after, after]
         target = panel.Target.read(first)
-        self.assertTrue(
-            panel.search(
-                page, target, panel.Current(tiered=False), Mock(), lambda _: False
-            )
-        )
-        page.select_row.assert_called_once_with(chosen, panel=target, tiered=False)
+        for at_top in (True, False):
+            with self.subTest(at_top=at_top):
+                page = Mock()
+                fresh = after | {"atListTop": at_top}
+                top_reset = [] if at_top else [call("top"), call("panel")]
+                page.state.side_effect = [first, fresh] if at_top else [first, fresh, {}, after]
+                self.assertTrue(
+                    panel.search(
+                        page, target, panel.Current(tiered=False), Mock(), lambda _: False
+                    )
+                )
+                self.assertEqual(page.state.call_args_list, [call("panel"), call("panel"), *top_reset])
+                self.assertEqual(page.sleep.call_args_list, [call(.4)] if at_top else [call(.4), call(.3)])
+                page.select_row.assert_called_once_with(chosen, panel=target, tiered=False)
 
     def test_prioritizes_across_pages_and_never_selects_another_boss(self):
         first = screen()

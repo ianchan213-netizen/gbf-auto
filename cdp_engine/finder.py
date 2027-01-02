@@ -80,17 +80,22 @@ def preview(state, emit, pbhl):
 
 
 def select(
-    page, emit, *, pbhl, on_dialog=None, panel=None, tiered=True, max_scrolls=None
+    page, emit, *, pbhl, on_dialog=None, panel=None, tiered=True, max_scrolls=None,
+    initial_state=None,
 ):
     """Bound the scroll depth and revisit the first eligible row if needed."""
     if max_scrolls is None:
         max_scrolls = legacy.CFG["list_scroll_max"]
-    page.state("top")
-    page.sleep(0.3)
+    state = initial_state
+    if state is None or not state.get("atListTop"):
+        page.state("top")
+        page.sleep(0.3)
+        state = None
     fallback = None
     seen = set()
     for step in range(max_scrolls + 1):
-        state = page.state("panel" if panel else "list")
+        if state is None:
+            state = page.state("panel" if panel else "list")
         if loading(state):
             if panel:
                 from .panel import wait_list as wait_panel
@@ -120,6 +125,7 @@ def select(
             break
         page.state("next")
         page.sleep(0.4)
+        state = None
     if fallback is not None:
         original, row = fallback
         if original != step:

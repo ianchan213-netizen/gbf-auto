@@ -215,6 +215,8 @@
     });
     // Some versions show no active marker. The visible raid names must still agree.
     result.panelVisible = tabs.length > 0;
+    result.atListTop = !!box && box.scrollTop === 0 &&
+      (!document.scrollingElement || document.scrollingElement.scrollTop === 0);
     result.slot = selected.length > 1 ? -1 : selected.length ?
       Number(/(?:^|\s)slot([1-4])(?:\s|$)/.exec(selected[0].className)?.[1]) || null : null;
     result.capacities = [];

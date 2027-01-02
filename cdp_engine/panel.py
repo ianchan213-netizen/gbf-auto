@@ -242,6 +242,7 @@ def search(page, target, opts, emit, on_dialog):
                 panel=target,
                 tiered=opts.tiered,
                 max_scrolls=opts.list_scroll_max,
+                initial_state=fresh,
             )
     emit("房间列表没有更新，跳过旧卡，稍后重新检查")
     page.sleep(1)
