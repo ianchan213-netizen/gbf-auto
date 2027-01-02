@@ -488,3 +488,31 @@ assert.equal(probe('state').resultLinks.finder, undefined);
 resultButtons = [upperFinder, upperPending];
 assert.deepEqual([...probe('state').resultLinks.finder], [420, 350]);
 assert.deepEqual([...probe('state').resultLinks.pending], [420, 390]);
+
+// The live Japanese reward layout uses named DIV controls without links.
+const japaneseFinder = '.btn-control[data-status="ok"][data-buton-name="救援依頼一覧へ"]:not([data-location-href]):not([href])';
+const namedUpper = element(410, 446, '');
+const namedMiddle = element(410, 775, '');
+let middleButtons = [namedMiddle];
+resultButtons = [];
+resultRoot.querySelectorAll = selector => ({
+  '.prt-button-area .location-href[data-location-href]': resultButtons,
+  [`.prt-button-area.upper > ${japaneseFinder}`]: [namedUpper],
+  [`.prt-button-area.middle > ${japaneseFinder}`]: middleButtons
+})[selector] || [];
+assert.deepEqual([...probe('state').resultLinks.finder], [410, 446]);
+namedUpper.noPointer = true;
+assert.deepEqual([...probe('state').resultLinks.finder], [410, 775]);
+namedMiddle.noPointer = true;
+assert.equal(probe('state').resultLinks.finder, null);
+namedUpper.noPointer = false;
+namedMiddle.noPointer = false;
+middleButtons = [];
+assert.equal(probe('state').resultLinks.finder, undefined);
+middleButtons = [namedMiddle];
+resultButtons = [upperFinder];
+assert.deepEqual([...probe('state').resultLinks.finder], [420, 350]);
+resultButtons = [];
+location.hash = '#quest/assist';
+location.href = origin + '/' + location.hash;
+assert.equal(probe('state').resultLinks.finder, undefined);

@@ -78,6 +78,14 @@
       } else if (name === 'finder' && links.length === 2) {
         // The result page can show the same Finder link above and below rewards.
         result.resultLinks.finder = center(links[0]) || center(links[1]);
+      } else if (name === 'finder' && links.length === 0 && /^#result_multi\/\d+\/?$/.test(location.hash)) {
+        // The Japanese rewards view uses the same named action in two button rows.
+        const finderButton = '.btn-control[data-status="ok"][data-buton-name="救援依頼一覧へ"]:not([data-location-href]):not([href])';
+        const upper = all(`.prt-button-area.upper > ${finderButton}`, root).filter(visible);
+        const middle = all(`.prt-button-area.middle > ${finderButton}`, root).filter(visible);
+        if (upper.length === 1 && middle.length === 1) {
+          result.resultLinks.finder = center(upper[0]) || center(middle[0]);
+        }
       }
     }
     result.goldBricks = (null/*__GOLD_BRICKS__*/)(root, visible);
