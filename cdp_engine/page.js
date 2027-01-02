@@ -73,7 +73,12 @@
     for (const [name, path] of [['pending', 'quest/assist/unclaimed'], ['finder', 'quest/assist']]) {
       const links = all('.prt-button-area .location-href[data-location-href]', root)
         .filter(el => visible(el) && el.getAttribute('data-location-href')?.replace(/^#/, '') === path);
-      if (links.length === 1) result.resultLinks[name] = center(links[0]);
+      if (links.length === 1) {
+        result.resultLinks[name] = center(links[0]);
+      } else if (name === 'finder' && links.length === 2) {
+        // The result page can show the same Finder link above and below rewards.
+        result.resultLinks.finder = center(links[0]) || center(links[1]);
+      }
     }
     result.goldBricks = (null/*__GOLD_BRICKS__*/)(root, visible);
   }

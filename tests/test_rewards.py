@@ -155,6 +155,32 @@ class ExperienceTests(unittest.TestCase):
         self.assertTrue(rewards.return_to_list(page, page.state(), PENDING))
         self.assertEqual(clicks(page), [(203, 351)])
 
+    def test_finder_result_clicks_the_selected_button_once(self):
+        page = stub_page(siete=True)
+        result = state(
+            url=RESULT, text="QUEST RESULT",
+            resultView=True, resultLinks={"finder": [420, 350]},
+        )
+        page.tab.evaluate.side_effect = [result, result, screen()]
+        page.navigate(ASSIST)
+        self.assertEqual(clicks(page), [(420, 350)])
+        self.assertEqual(
+            [call.args[0] for call in page.tab.send.call_args_list],
+            ["Input.dispatchMouseEvent", "Input.dispatchMouseEvent"],
+        )
+
+    def test_finder_result_does_not_switch_buttons_during_click_guard(self):
+        page = stub_page(siete=True)
+        result = state(
+            url=RESULT, text="QUEST RESULT",
+            resultView=True, resultLinks={"finder": [420, 350]},
+        )
+        switched = result | {"resultLinks": {"finder": [420, 660]}}
+        page.tab.evaluate.side_effect = [result, switched]
+        with self.assertRaisesRegex(Unsafe, "resultLinks"):
+            page.navigate(ASSIST)
+        page.tab.send.assert_not_called()
+
     def test_result_button_with_unchanged_hash_can_reload_the_list_once(self):
         for clears in (True, False):
             with self.subTest(clears=clears):

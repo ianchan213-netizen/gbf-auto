@@ -453,3 +453,38 @@ for (const [lang,title,copy,no,yes] of [
   assert.equal(probe('state').salute,null);
 }
 console.log('Salute and 応援する dialog checks OK.');
+
+// The same result-page destination can appear above and below the rewards.
+objects.clear();
+location.hash = '#result_multi/123';
+location.href = origin + '/' + location.hash;
+document.body.innerText = 'QUEST RESULT';
+const resultRoot = element(280, 440, 'QUEST RESULT');
+const resultLink = (y, destination) => {
+  const link = element(420, y, '救援依頼一覧へ');
+  link.parentElement = resultRoot;
+  link.getAttribute = name => name === 'data-location-href' ? destination : null;
+  return link;
+};
+const upperFinder = resultLink(350, '#quest/assist');
+const lowerFinder = resultLink(660, 'quest/assist');
+const upperPending = resultLink(390, 'quest/assist/unclaimed');
+const lowerPending = resultLink(700, '#quest/assist/unclaimed');
+const thirdFinder = resultLink(800, 'quest/assist');
+let resultButtons = [upperFinder, lowerFinder, upperPending, lowerPending];
+resultRoot.querySelectorAll = selector =>
+  selector === '.prt-button-area .location-href[data-location-href]' ? resultButtons : [];
+objects.set('.cnt-result', [resultRoot]);
+assert.deepEqual([...probe('state').resultLinks.finder], [420, 350]);
+assert.equal(probe('state').resultLinks.pending, undefined);
+upperFinder.noPointer = true;
+assert.deepEqual([...probe('state').resultLinks.finder], [420, 660]);
+lowerFinder.noPointer = true;
+assert.equal(probe('state').resultLinks.finder, null);
+upperFinder.noPointer = false;
+lowerFinder.noPointer = false;
+resultButtons = [upperFinder, lowerFinder, thirdFinder];
+assert.equal(probe('state').resultLinks.finder, undefined);
+resultButtons = [upperFinder, upperPending];
+assert.deepEqual([...probe('state').resultLinks.finder], [420, 350]);
+assert.deepEqual([...probe('state').resultLinks.pending], [420, 390]);
